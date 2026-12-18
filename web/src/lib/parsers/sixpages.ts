@@ -1,5 +1,8 @@
 import { GmailMessage } from '../gmail/service';
 import { NewsletterParser, ParsedNewsletter, ArticleCandidate } from './types';
+import { decodeTrackingUrl } from './canonicalize';
+import { isJunkCandidate } from './junk';
+import { enclosingBlockText } from './text';
 
 /**
  * URLs to exclude from 6pages newsletters
@@ -91,7 +94,7 @@ export class SixPagesParser implements NewsletterParser {
       const position = match.index;
 
       // Skip excluded URLs
-      if (this.isExcludedUrl(url)) {
+      if (this.isExcludedUrl(url) || this.isExcludedUrl(decodeTrackingUrl(url))) {
         continue;
       }
 
@@ -101,7 +104,7 @@ export class SixPagesParser implements NewsletterParser {
       }
 
       // Skip if we've seen this URL
-      const normalizedUrl = url.toLowerCase();
+      const normalizedUrl = decodeTrackingUrl(url).toLowerCase();
       if (seenUrls.has(normalizedUrl)) {
         continue;
       }
@@ -129,11 +132,16 @@ export class SixPagesParser implements NewsletterParser {
         }
       }
 
-      // Create candidate
+      const cleanedTitle = this.cleanTitle(title);
+      const summary = enclosingBlockText(cleanHtml, position, position + match[0].length);
+      if (isJunkCandidate({ title: cleanedTitle, url, summary, newsletter: this.source })) {
+        continue;
+      }
+
       candidates.push({
-        title: this.cleanTitle(title),
+        title: cleanedTitle,
         url: url,
-        summary: '',
+        summary,
         source_name: this.displayName,
         extraction_method: 'email_links',
         title_inferred: titleInferred,

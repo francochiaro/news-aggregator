@@ -6,6 +6,7 @@ import { tldrParser } from '../lib/parsers/tldr';
 import { notBoringParser } from '../lib/parsers/notboring';
 import { sixPagesParser } from '../lib/parsers/sixpages';
 import { theBatchParser } from '../lib/parsers/thebatch';
+import { canonicalizeUrl, normalizeUrl } from '../lib/parsers/canonicalize';
 
 // Helper to load fixture files
 function loadFixture(filename: string): string {
@@ -86,6 +87,27 @@ describe('TL;DR Parser', () => {
     expect(firstArticle.url).toContain('tracking.tldrnewsletter.com');
     expect(firstArticle.extraction_method).toBe('email_links');
     expect(firstArticle.reading_time).toBe('5 min read');
+  });
+
+  it('should collapse the same story linked with different per-recipient suffixes', () => {
+    const html = loadFixture('tldr-sample.html');
+    const message = createMockMessage('dan@tldrnewsletter.com', 'TLDR Tech', html);
+
+    const result = tldrParser.parse(message);
+    const startupStories = result.candidates.filter(c => c.title.includes('AI Startup'));
+
+    expect(startupStories).toHaveLength(1);
+    expect(result.candidates).toHaveLength(3);
+  });
+
+  it('should drop sponsor calls to action and footer links', () => {
+    const html = loadFixture('tldr-sample.html');
+    const message = createMockMessage('dan@tldrnewsletter.com', 'TLDR Tech', html);
+
+    const titles = tldrParser.parse(message).candidates.map(c => c.title.toLowerCase());
+
+    expect(titles.some(t => t.includes('benchmark report'))).toBe(false);
+    expect(titles.some(t => t.includes('advertise'))).toBe(false);
   });
 
   it('should exclude footer links', () => {
@@ -209,9 +231,6 @@ describe('The Batch Parser', () => {
 });
 
 describe('URL Canonicalization', () => {
-  // Import the canonicalization functions
-  const { canonicalizeUrl, normalizeUrl } = require('../lib/parsers/canonicalize');
-
   it('should remove tracking parameters', () => {
     const url = 'https://example.com/article?utm_source=newsletter&utm_medium=email&id=123';
     const canonical = canonicalizeUrl(url);
@@ -236,10 +255,10 @@ describe('URL Canonicalization', () => {
   });
 
   it('should handle TL;DR tracking URLs', () => {
-    const trackingUrl = 'https://tracking.tldrnewsletter.com/link?url=https%3A%2F%2Fexample.com%2Farticle';
+    const trackingUrl =
+      'https://tracking.tldrnewsletter.com/CL0/https:%2F%2Fexample.com%2Farticle%3Futm_source=tldrnewsletter/1/0100019aaaaaaaaa-11111111-2222-3333-4444-555555555555-000000/c3ludGhldGljLXNpZw=400';
     const resolved = normalizeUrl(trackingUrl);
 
-    // Should resolve to the actual URL
-    expect(resolved).toContain('example.com/article');
+    expect(resolved).toBe('https://example.com/article');
   });
 });

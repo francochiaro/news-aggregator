@@ -75,8 +75,13 @@ export { theBatchParser } from './thebatch';
 // Export URL canonicalization utilities
 export {
   canonicalizeUrl,
+  decodeTrackingUrl,
+  needsNetworkResolution,
   resolveTrackingUrl,
   normalizeUrl,
   deduplicateCandidatesByUrl,
   addCanonicalUrls,
 } from './canonicalize';
+
+export { isJunkCandidate } from './junk';
+export { newsletterLabel, newsletterFromUrl } from './newsletters';

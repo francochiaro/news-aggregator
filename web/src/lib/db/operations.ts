@@ -9,11 +9,15 @@ export function insertArticle(article: {
   final_url?: string | null;
   reading_time?: string | null;
   newsletter_date: string;
+  newsletter?: string | null;
+  is_junk?: boolean;
+  scrape_status?: Article['scrape_status'];
 }): Article {
   const db = getDb();
   const stmt = db.prepare(`
-    INSERT INTO articles (title, summary, content, source_url, final_url, reading_time, newsletter_date)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO articles (title, summary, content, source_url, final_url, reading_time, newsletter_date,
+      newsletter, is_junk, scrape_status, scraped_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const result = stmt.run(
     article.title,
@@ -22,7 +26,11 @@ export function insertArticle(article: {
     article.source_url,
     article.final_url || null,
     article.reading_time || null,
-    article.newsletter_date
+    article.newsletter_date,
+    article.newsletter || null,
+    article.is_junk ? 1 : 0,
+    article.scrape_status || null,
+    article.scrape_status ? new Date().toISOString() : null
   );
   return getArticleById(result.lastInsertRowid as number)!;
 }
@@ -34,6 +42,48 @@ export function updateArticleContent(articleId: number, content: string, finalUr
   } else {
     db.prepare('UPDATE articles SET content = ? WHERE id = ?').run(content, articleId);
   }
+}
+
+export function updateArticleScrape(
+  articleId: number,
+  result: {
+    status: NonNullable<Article['scrape_status']>;
+    error?: string | null;
+    content?: string | null;
+    finalUrl?: string | null;
+  }
+): void {
+  const db = getDb();
+  db.prepare(`
+    UPDATE articles SET
+      scrape_status = ?,
+      scrape_error = ?,
+      scraped_at = datetime('now'),
+      content = COALESCE(?, content),
+      final_url = COALESCE(?, final_url)
+    WHERE id = ?
+  `).run(result.status, result.error ?? null, result.content ?? null, result.finalUrl ?? null, articleId);
+}
+
+export function updateArticleDigest(articleId: number, digest: { summary: string; meta: string; model: string }): void {
+  const db = getDb();
+  db.prepare('UPDATE articles SET ai_summary = ?, ai_meta = ?, ai_model = ? WHERE id = ?')
+    .run(digest.summary, digest.meta, digest.model, articleId);
+}
+
+export function countArticlesInWindow(startDate: string, endDate: string): number {
+  const db = getDb();
+  const row = db.prepare(`
+    SELECT COUNT(*) AS n FROM articles WHERE newsletter_date >= ? AND newsletter_date <= ?
+  `).get(startDate, endDate) as { n: number };
+  return row.n;
+}
+
+export function getArticlesByIds(ids: number[]): Article[] {
+  if (ids.length === 0) return [];
+  const db = getDb();
+  const placeholders = ids.map(() => '?').join(',');
+  return db.prepare(`SELECT * FROM articles WHERE id IN (${placeholders})`).all(...ids) as Article[];
 }
 
 export function getArticlesWithoutContent(): Article[] {
@@ -221,4 +271,9 @@ export function articleExistsByUrl(url: string): boolean {
   const db = getDb();
   const result = db.prepare('SELECT 1 FROM articles WHERE source_url = ?').get(url);
   return !!result;
+}
+
+export function articleExistsByTitleAndDate(title: string, newsletterDate: string): boolean {
+  const db = getDb();
+  return !!db.prepare('SELECT 1 FROM articles WHERE title = ? AND newsletter_date = ?').get(title, newsletterDate);
 }

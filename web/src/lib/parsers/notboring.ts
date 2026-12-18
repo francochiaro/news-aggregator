@@ -1,5 +1,8 @@
 import { GmailMessage } from '../gmail/service';
 import { NewsletterParser, ParsedNewsletter, ArticleCandidate } from './types';
+import { decodeTrackingUrl } from './canonicalize';
+import { isJunkCandidate } from './junk';
+import { enclosingBlockText } from './text';
 
 /**
  * URLs to exclude from Not Boring newsletters (navigation, social, etc.)
@@ -93,7 +96,7 @@ export class NotBoringParser implements NewsletterParser {
       const linkText = this.stripHtml(match[2]).trim();
 
       // Skip excluded URLs
-      if (this.isExcludedUrl(url)) {
+      if (this.isExcludedUrl(url) || this.isExcludedUrl(decodeTrackingUrl(url))) {
         continue;
       }
 
@@ -103,7 +106,7 @@ export class NotBoringParser implements NewsletterParser {
       }
 
       // Skip if we've seen this URL
-      const normalizedUrl = url.toLowerCase();
+      const normalizedUrl = decodeTrackingUrl(url).toLowerCase();
       if (seenUrls.has(normalizedUrl)) {
         continue;
       }
@@ -114,11 +117,16 @@ export class NotBoringParser implements NewsletterParser {
         continue;
       }
 
-      // Create candidate
+      const title = this.cleanTitle(linkText);
+      const summary = enclosingBlockText(cleanHtml, match.index, match.index + match[0].length);
+      if (isJunkCandidate({ title, url, summary, newsletter: this.source })) {
+        continue;
+      }
+
       candidates.push({
-        title: this.cleanTitle(linkText),
+        title,
         url: url,
-        summary: '', // Will be populated by scraper
+        summary,
         source_name: this.displayName,
         extraction_method: 'email_links',
       });

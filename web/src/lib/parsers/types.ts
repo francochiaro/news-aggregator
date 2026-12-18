@@ -25,6 +25,8 @@ export interface ArticleCandidate {
   section?: string;
   /** Date from the newsletter email (YYYY-MM-DD format) */
   newsletter_date?: string;
+  /** Newsletter label persisted on the article (e.g. "TL;DR") */
+  newsletter?: string;
 }
 
 /**

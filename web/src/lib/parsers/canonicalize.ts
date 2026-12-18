@@ -114,61 +114,119 @@ export function canonicalizeUrl(url: string): string {
   }
 }
 
+const TLDR_TRACKING_HOSTS = new Set(['tracking.tldrnewsletter.com']);
+
+const NETWORK_ONLY_TRACKERS: { host: RegExp; path?: RegExp }[] = [
+  { host: /^links\.tldrnewsletter\.com$/ },
+  { host: /^(www\.)?substack\.com$/, path: /^\/redirect\/(?!2\/)/ },
+  { host: /^url\d*\.6pages\.com$/ },
+  { host: /\.deeplearning\.ai$/, path: /^\/e3t\// },
+  { host: /\.list-manage\.com$/ },
+  { host: /^click\.convertkit-mail\d*\.com$/ },
+];
+
+const REDIRECT_PARAMS = ['url', 'redirect', 'target', 'destination', 'goto', 'link'];
+
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function decodeBase64UrlJson(segment: string): Record<string, unknown> | null {
+  try {
+    const b64 = segment.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+    const json = decodeURIComponent(
+      Array.from(atob(padded), c => '%' + c.charCodeAt(0).toString(16).padStart(2, '0')).join('')
+    );
+    const parsed = JSON.parse(json);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+// TL;DR (Amazon SES) links look like /CL0/<target with %2F-encoded slashes>/<n>/<message id>/<sig>;
+// the target ends at the first literal slash, everything after it is per-recipient.
+function decodeTldrTracking(parsed: URL, raw: string): string | null {
+  if (!TLDR_TRACKING_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+  const marker = raw.indexOf('/CL0/');
+  if (marker === -1) return null;
+  const rest = raw.slice(marker + '/CL0/'.length);
+  const slash = rest.indexOf('/');
+  const encodedTarget = slash === -1 ? rest : rest.slice(0, slash);
+  const target = safeDecode(encodedTarget);
+  return /^https?:\/\//i.test(target) ? target : null;
+}
+
+function decodeSubstackRedirect(parsed: URL): string | null {
+  if (!/(^|\.)substack\.com$/i.test(parsed.hostname)) return null;
+  const match = parsed.pathname.match(/^\/redirect\/2\/([^/?.]+)/);
+  if (!match) return null;
+  const payload = decodeBase64UrlJson(match[1]);
+  const target = payload?.e;
+  return typeof target === 'string' && /^https?:\/\//i.test(target) ? target : null;
+}
+
+function decodeRedirectParam(parsed: URL): string | null {
+  for (const param of REDIRECT_PARAMS) {
+    const value = parsed.searchParams.get(param);
+    if (value && /^https?:\/\//i.test(value)) {
+      return value;
+    }
+  }
+  return null;
+}
+
 /**
- * Resolve tracking redirect URLs to their final destination.
- * Handles common newsletter tracking URL patterns.
- *
- * @param url The potentially redirecting URL
- * @returns The resolved URL (may still be a tracking URL if pattern unknown)
+ * Decode a newsletter tracking URL to its destination without any network access.
+ * Handles TL;DR /CL0/ links, Substack /redirect/2/ links and generic ?url= redirects.
+ * Opaque trackers (see needsNetworkResolution) are returned unchanged.
  */
-export function resolveTrackingUrl(url: string): string {
+export function decodeTrackingUrl(url: string): string {
   if (!url) return url;
 
+  let current = url.trim();
+  for (let depth = 0; depth < 3; depth++) {
+    let parsed: URL;
+    try {
+      parsed = new URL(current);
+    } catch {
+      return current;
+    }
+
+    const next =
+      decodeTldrTracking(parsed, current) ??
+      decodeSubstackRedirect(parsed) ??
+      decodeRedirectParam(parsed);
+
+    if (!next || next === current) return current;
+    current = next;
+  }
+  return current;
+}
+
+/**
+ * Whether the URL is an opaque click tracker that can only be resolved by following redirects.
+ */
+export function needsNetworkResolution(url: string): boolean {
   try {
     const parsed = new URL(url);
-
-    // TL;DR tracking URLs contain the destination encoded in the path or query
-    if (parsed.hostname === 'tracking.tldrnewsletter.com') {
-      // Try to extract from URL path (encoded)
-      const pathMatch = url.match(/https?%3A%2F%2F[^&\s]+/i);
-      if (pathMatch) {
-        try {
-          return decodeURIComponent(pathMatch[0]);
-        } catch {
-          // Fall through
-        }
-      }
-    }
-
-    // Substack tracking URLs
-    if (parsed.hostname.includes('substack.com') && parsed.pathname.includes('/redirect')) {
-      const target = parsed.searchParams.get('url') || parsed.searchParams.get('r');
-      if (target) {
-        try {
-          return decodeURIComponent(target);
-        } catch {
-          return target;
-        }
-      }
-    }
-
-    // Generic redirect patterns - check for common query params
-    const redirectParams = ['url', 'redirect', 'target', 'destination', 'goto', 'link'];
-    for (const param of redirectParams) {
-      const value = parsed.searchParams.get(param);
-      if (value && value.startsWith('http')) {
-        try {
-          return decodeURIComponent(value);
-        } catch {
-          return value;
-        }
-      }
-    }
-
-    return url;
+    const host = parsed.hostname.toLowerCase();
+    return NETWORK_ONLY_TRACKERS.some(t => t.host.test(host) && (!t.path || t.path.test(parsed.pathname)));
   } catch {
-    return url;
+    return false;
   }
+}
+
+/**
+ * Resolve tracking redirect URLs to their final destination (offline decode only).
+ */
+export function resolveTrackingUrl(url: string): string {
+  return decodeTrackingUrl(url);
 }
 
 /**

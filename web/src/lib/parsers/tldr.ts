@@ -1,5 +1,7 @@
 import { GmailMessage } from '../gmail/service';
 import { NewsletterParser, ParsedNewsletter, ArticleCandidate } from './types';
+import { decodeTrackingUrl, canonicalizeUrl } from './canonicalize';
+import { isJunkCandidate } from './junk';
 
 /**
  * TL;DR Newsletter Section Types
@@ -40,7 +42,7 @@ export class TLDRParser implements NewsletterParser {
       };
     }
 
-    const candidates = this.extractArticles(htmlContent, publishedAt);
+    const candidates = this.extractArticles(htmlContent);
 
     return {
       newsletter_source: this.source,
@@ -59,11 +61,11 @@ export class TLDRParser implements NewsletterParser {
     }
   }
 
-  private extractArticles(html: string, newsletterDate: string): ArticleCandidate[] {
+  private extractArticles(html: string): ArticleCandidate[] {
     const articles: ArticleCandidate[] = [];
 
     // Clean HTML but preserve structure
-    let cleanHtml = html
+    const cleanHtml = html
       .replace(/<!--[\s\S]*?-->/g, '')
       .replace(/<script[\s\S]*?<\/script>/gi, '')
       .replace(/<style[\s\S]*?<\/style>/gi, '');
@@ -122,8 +124,15 @@ export class TLDRParser implements NewsletterParser {
       // Find section
       const section = this.findSection(cleanHtml, current.position);
 
-      // Only add if we have a meaningful title and description
-      if (title.length > 10 && description.length > 20) {
+      const isJunk = isJunkCandidate({
+        title,
+        url: current.url,
+        summary: description,
+        newsletter: this.source,
+        readingTime: readingTime ?? null,
+      });
+
+      if (!isJunk && title.length > 10 && description.length > 20) {
         articles.push({
           title,
           url: current.url,
@@ -156,11 +165,7 @@ export class TLDRParser implements NewsletterParser {
   }
 
   private normalizeTrackingUrl(url: string): string {
-    const encodedMatch = url.match(/https?%3A%2F%2F[^/]+/i);
-    if (encodedMatch) {
-      return decodeURIComponent(encodedMatch[0]).toLowerCase();
-    }
-    return url.toLowerCase();
+    return canonicalizeUrl(decodeTrackingUrl(url)).toLowerCase();
   }
 
   private stripHtml(html: string): string {

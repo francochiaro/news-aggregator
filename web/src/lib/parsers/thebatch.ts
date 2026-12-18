@@ -1,5 +1,9 @@
 import { GmailMessage } from '../gmail/service';
 import { NewsletterParser, ParsedNewsletter, ArticleCandidate } from './types';
+import { isJunkCandidate } from './junk';
+
+const AD_HEADER = /^a message from deeplearning\.ai/i;
+const CTA_ANCHOR = /^(enroll|learn more|sign up|join|register|get started|start learning|subscribe|read more|click here|watch|download)\b/i;
 
 /**
  * Parser for The Batch (DeepLearning.AI) newsletters.
@@ -46,7 +50,7 @@ export class TheBatchParser implements NewsletterParser {
     const candidates: ArticleCandidate[] = [];
 
     // Clean HTML but preserve structure
-    let cleanHtml = html
+    const cleanHtml = html
       .replace(/<!--[\s\S]*?-->/g, '')
       .replace(/<script[\s\S]*?<\/script>/gi, '')
       .replace(/<style[\s\S]*?<\/style>/gi, '');
@@ -56,6 +60,10 @@ export class TheBatchParser implements NewsletterParser {
     const sections = this.extractArticleSections(cleanHtml);
 
     for (const section of sections) {
+      const summary = this.truncateContent(section.content, 300);
+      if (isJunkCandidate({ title: section.title, url: null, summary, newsletter: this.source })) {
+        continue;
+      }
       if (section.title && section.content && section.content.length > 50) {
         // Try to find any relevant link in this section
         const url = this.extractSectionUrl(section.html);
@@ -63,7 +71,7 @@ export class TheBatchParser implements NewsletterParser {
         candidates.push({
           title: section.title,
           url: url, // May be null for inline-only content
-          summary: this.truncateContent(section.content, 300),
+          summary,
           content: section.content,
           source_name: this.displayName,
           extraction_method: 'email_inline',
@@ -109,9 +117,8 @@ export class TheBatchParser implements NewsletterParser {
     const allBlocks = [...tableCells, ...divContents];
 
     for (const block of allBlocks) {
-      const section = this.parseContentBlock(block);
-      if (section && section.content.length > 100) {
-        // Check if this title/content is already captured
+      for (const section of this.parseContentBlock(block)) {
+        if (section.content.length <= 100) continue;
         const isDuplicate = sections.some(
           s => s.title === section.title || s.content === section.content
         );
@@ -132,37 +139,37 @@ export class TheBatchParser implements NewsletterParser {
     return sections;
   }
 
-  private parseContentBlock(html: string): { title: string; content: string; html: string } | null {
-    // Look for a header followed by content
-    const headerPattern = /<(h[1-4]|strong|b)[^>]*>([\s\S]*?)<\/\1>/i;
-    const headerMatch = html.match(headerPattern);
-
-    if (!headerMatch) {
-      return null;
+  private parseContentBlock(html: string): Array<{ title: string; content: string; html: string }> {
+    const headingPattern = /<(h[1-4])[^>]*>([\s\S]*?)<\/\1>/gi;
+    let headers: RegExpMatchArray[] = [...html.matchAll(headingPattern)];
+    if (headers.length === 0) {
+      const emphasis = html.match(/<(strong|b)[^>]*>([\s\S]*?)<\/\1>/i);
+      headers = emphasis ? [emphasis] : [];
     }
 
-    const title = this.stripHtml(headerMatch[2]).trim();
+    const sections: Array<{ title: string; content: string; html: string }> = [];
+    for (let i = 0; i < headers.length; i++) {
+      const header = headers[i];
+      const headerStart = header.index ?? html.indexOf(header[0]);
+      const contentStart = headerStart + header[0].length;
+      const nextHeader = headers[i + 1];
+      const contentEnd = nextHeader ? (nextHeader.index ?? html.length) : html.length;
 
-    // Skip if title looks like boilerplate
-    if (this.isBoilerplate(title)) {
-      return null;
+      const title = this.stripHtml(header[2]).trim();
+      if (!title || AD_HEADER.test(title) || this.isBoilerplate(title)) {
+        continue;
+      }
+
+      const contentHtml = html.substring(contentStart, contentEnd);
+      const content = this.htmlToMarkdown(contentHtml);
+      if (content.length < 100 || this.isBoilerplate(content)) {
+        continue;
+      }
+
+      sections.push({ title, content, html: contentHtml });
     }
 
-    // Get content after the header
-    const headerEndIndex = html.indexOf(headerMatch[0]) + headerMatch[0].length;
-    const contentHtml = html.substring(headerEndIndex);
-    const content = this.htmlToMarkdown(contentHtml);
-
-    // Skip if content is too short or looks like boilerplate
-    if (content.length < 100 || this.isBoilerplate(content)) {
-      return null;
-    }
-
-    return {
-      title,
-      content,
-      html: contentHtml,
-    };
+    return sections;
   }
 
   private parseFallbackContent(html: string): { title: string; content: string; html: string } | null {
@@ -187,14 +194,14 @@ export class TheBatchParser implements NewsletterParser {
 
   private extractSectionUrl(html: string): string | null {
     // Find the first non-boilerplate link in the section
-    const linkPattern = /<a[^>]*href=["']([^"']+)["'][^>]*>/gi;
+    const linkPattern = /<a[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
     let match;
 
     while ((match = linkPattern.exec(html)) !== null) {
       const url = match[1];
+      const anchorText = this.stripHtml(match[2]);
 
-      // Skip boilerplate links
-      if (this.isBoilerplateUrl(url)) {
+      if (this.isBoilerplateUrl(url) || CTA_ANCHOR.test(anchorText)) {
         continue;
       }
 

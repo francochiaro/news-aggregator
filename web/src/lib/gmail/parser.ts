@@ -1,6 +1,6 @@
 import { GmailMessage } from './service';
-import { insertArticle, articleExistsByUrl } from '../db';
-import { parserRegistry, ArticleCandidate, normalizeUrl, deduplicateCandidatesByUrl, ParserLogContext } from '../parsers';
+import { insertArticle, articleExistsByUrl, articleExistsByTitleAndDate } from '../db';
+import { parserRegistry, ArticleCandidate, normalizeUrl, deduplicateCandidatesByUrl, newsletterLabel } from '../parsers';
 
 /**
  * Legacy interface for backward compatibility.
@@ -144,6 +144,7 @@ export async function processNewsletters(messages: GmailMessage[]): Promise<{
         allCandidates.push({
           ...candidate,
           newsletter_date: parsed.published_at,
+          newsletter: newsletterLabel(parsed.newsletter_source),
         });
       }
 
@@ -190,13 +191,21 @@ export async function processNewsletters(messages: GmailMessage[]): Promise<{
       // Get the newsletter date
       const newsletterDate = candidate.newsletter_date || new Date().toISOString().split('T')[0];
 
+      if (!originalUrl && articleExistsByTitleAndDate(candidate.title, newsletterDate)) {
+        skipped++;
+        continue;
+      }
+
+      const inlineContent = candidate.extraction_method === 'email_inline' && candidate.content ? candidate.content : null;
       insertArticle({
         title: candidate.title,
         summary: candidate.summary,
+        content: inlineContent,
+        scrape_status: inlineContent ? 'inline' : null,
         source_url: originalUrl || canonicalUrl,
         reading_time: candidate.reading_time || null,
         newsletter_date: newsletterDate,
-        // Note: content field exists in schema for inline articles
+        newsletter: candidate.newsletter ?? null,
       });
       saved++;
     } catch (saveError) {
