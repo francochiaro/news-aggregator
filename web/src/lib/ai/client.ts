@@ -1,9 +1,43 @@
 import { spawn } from 'child_process';
+import os from 'os';
 
-const MODEL = 'claude-sonnet-4-6';
+export const MODEL = process.env.CLAUDE_MODEL ?? 'claude-sonnet-5';
+
 const MAX_CONCURRENT = 3;
+const CALL_TIMEOUT_MS = 240_000;
+const MAX_ATTEMPTS = 2;
+const MAX_SYSTEM_PROMPT_ARG_CHARS = 100_000;
 
-// Concurrency semaphore
+export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+export interface ClaudeCallOptions {
+  label?: string;
+  effort?: Effort;
+}
+
+interface CliEnvelope {
+  type?: string;
+  subtype?: string;
+  is_error?: boolean;
+  result?: string;
+  structured_output?: unknown;
+  total_cost_usd?: number;
+}
+
+export interface AiCallStats {
+  calls: number;
+  failures: number;
+  retries: number;
+  totalMs: number;
+  costUsd: number;
+}
+
+const stats: AiCallStats = { calls: 0, failures: 0, retries: 0, totalMs: 0, costUsd: 0 };
+
+export function getAiCallStats(): AiCallStats {
+  return { ...stats };
+}
+
 let activeRequests = 0;
 const waitQueue: (() => void)[] = [];
 
@@ -26,64 +60,165 @@ function releaseSemaphore(): void {
   if (next) next();
 }
 
+function childEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  delete env.CLAUDECODE;
+  return env;
+}
+
 /**
- * Call Claude CLI with a prompt via stdin.
- * Returns the text result from Claude.
+ * One isolated `claude -p` run: no tools, no MCP servers, no settings/CLAUDE.md, no session
+ * persistence, cwd in the OS temp dir so project files are never in scope.
  */
-async function callClaude(prompt: string): Promise<string> {
-  await acquireSemaphore();
+function runCli(system: string, user: string, extraArgs: string[], label: string): Promise<CliEnvelope> {
+  const args = [
+    '-p',
+    '--output-format', 'json',
+    '--no-session-persistence',
+    '--model', MODEL,
+    '--tools', '',
+    '--strict-mcp-config',
+    '--setting-sources', '',
+    ...extraArgs,
+  ];
 
-  try {
-    return await new Promise<string>((resolve, reject) => {
-      const proc = spawn('claude', [
-        '-p',
-        '--output-format', 'json',
-        '--no-session-persistence',
-        '--model', MODEL,
-      ], {
-        stdio: ['pipe', 'pipe', 'pipe'],
-        env: { ...process.env },
-      });
-
-      let stdout = '';
-      let stderr = '';
-
-      proc.stdout.on('data', (data: Buffer) => {
-        stdout += data.toString();
-      });
-
-      proc.stderr.on('data', (data: Buffer) => {
-        stderr += data.toString();
-      });
-
-      proc.on('close', (code) => {
-        if (code !== 0) {
-          reject(new Error(`Claude CLI exited with code ${code}: ${stderr}`));
-          return;
-        }
-
-        try {
-          const parsed = JSON.parse(stdout);
-          // The JSON output format returns { result: "..." } or similar
-          const text = parsed.result || parsed.content || parsed.text || stdout;
-          resolve(typeof text === 'string' ? text : JSON.stringify(text));
-        } catch {
-          // If not valid JSON, return raw stdout
-          resolve(stdout.trim());
-        }
-      });
-
-      proc.on('error', (err) => {
-        reject(new Error(`Failed to spawn Claude CLI: ${err.message}. Is 'claude' installed and in PATH?`));
-      });
-
-      // Write prompt to stdin and close
-      proc.stdin.write(prompt);
-      proc.stdin.end();
-    });
-  } finally {
-    releaseSemaphore();
+  let stdin = user;
+  if (system && system.length <= MAX_SYSTEM_PROMPT_ARG_CHARS) {
+    args.push('--system-prompt', system);
+  } else if (system) {
+    args.push('--system-prompt', 'Follow the instructions in the <instructions> block of the user message.');
+    stdin = `<instructions>\n${system}\n</instructions>\n\n${user}`;
   }
+
+  return new Promise<CliEnvelope>((resolve, reject) => {
+    const proc = spawn('claude', args, {
+      cwd: os.tmpdir(),
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: childEnv(),
+    });
+
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      proc.kill('SIGKILL');
+    }, CALL_TIMEOUT_MS);
+
+    proc.stdout.on('data', (data: Buffer) => {
+      stdout += data.toString();
+    });
+    proc.stderr.on('data', (data: Buffer) => {
+      stderr += data.toString();
+    });
+
+    proc.on('error', (err) => {
+      clearTimeout(timer);
+      reject(new Error(`Failed to spawn Claude CLI: ${err.message}. Is 'claude' installed and in PATH?`));
+    });
+
+    proc.on('close', (code) => {
+      clearTimeout(timer);
+      if (timedOut) {
+        reject(new Error(`[${label}] Claude CLI timed out after ${CALL_TIMEOUT_MS / 1000}s`));
+        return;
+      }
+
+      let envelope: CliEnvelope;
+      try {
+        envelope = JSON.parse(stdout) as CliEnvelope;
+      } catch {
+        reject(new Error(`[${label}] Claude CLI exited with code ${code}, unparseable output: ${(stderr || stdout).slice(0, 500)}`));
+        return;
+      }
+
+      if (typeof envelope.total_cost_usd === 'number') stats.costUsd += envelope.total_cost_usd;
+      if (code !== 0 || envelope.is_error || (envelope.subtype && envelope.subtype !== 'success')) {
+        const detail = envelope.result || stderr || `subtype=${envelope.subtype}`;
+        reject(new Error(`[${label}] Claude CLI error (code ${code}, ${envelope.subtype ?? 'unknown'}): ${String(detail).slice(0, 500)}`));
+        return;
+      }
+      resolve(envelope);
+    });
+
+    proc.stdin.write(stdin);
+    proc.stdin.end();
+  });
+}
+
+async function withRetry<T>(label: string, attempt: () => Promise<T>): Promise<T> {
+  let lastError: unknown;
+  for (let i = 1; i <= MAX_ATTEMPTS; i++) {
+    await acquireSemaphore();
+    const started = Date.now();
+    try {
+      stats.calls++;
+      const value = await attempt();
+      const duration = Date.now() - started;
+      stats.totalMs += duration;
+      console.log(`[AI] ${label} model=${MODEL} ${duration}ms ok${i > 1 ? ` (attempt ${i})` : ''}`);
+      return value;
+    } catch (error) {
+      const duration = Date.now() - started;
+      stats.totalMs += duration;
+      stats.failures++;
+      lastError = error;
+      console.warn(`[AI] ${label} model=${MODEL} ${duration}ms failed (attempt ${i}/${MAX_ATTEMPTS}): ${error instanceof Error ? error.message : error}`);
+      if (i < MAX_ATTEMPTS) stats.retries++;
+    } finally {
+      releaseSemaphore();
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
+}
+
+/**
+ * Structured call: the CLI validates the reply against `schema` (--json-schema) and returns it in
+ * `structured_output`. `validate` can reject semantically wrong output, which counts as a failed
+ * attempt and triggers the single retry.
+ */
+export async function callClaudeJson<T>(
+  system: string,
+  user: string,
+  schema: object,
+  options: ClaudeCallOptions & { validate?: (value: T) => string | null } = {}
+): Promise<T> {
+  const label = options.label ?? 'json';
+  const extraArgs = ['--json-schema', JSON.stringify(schema)];
+  if (options.effort) extraArgs.push('--effort', options.effort);
+
+  return withRetry(label, async () => {
+    const envelope = await runCli(system, user, extraArgs, label);
+    let value: unknown = envelope.structured_output;
+    if (value === undefined && typeof envelope.result === 'string') {
+      try {
+        value = JSON.parse(envelope.result);
+      } catch {
+        throw new Error(`[${label}] no structured output in reply`);
+      }
+    }
+    if (value === undefined || value === null) {
+      throw new Error(`[${label}] empty structured output`);
+    }
+    const problem = options.validate?.(value as T) ?? null;
+    if (problem) {
+      throw new Error(`[${label}] invalid output: ${problem}`);
+    }
+    return value as T;
+  });
+}
+
+/**
+ * Plain-text call with a separate system prompt.
+ */
+export async function callClaudeText(system: string, user: string, options: ClaudeCallOptions = {}): Promise<string> {
+  const label = options.label ?? 'text';
+  const extraArgs = options.effort ? ['--effort', options.effort] : [];
+  return withRetry(label, async () => {
+    const envelope = await runCli(system, user, extraArgs, label);
+    return (envelope.result ?? '').trim();
+  });
 }
 
 /**
@@ -101,7 +236,6 @@ export function chunkText(text: string, maxTokens: number): string[] {
   const maxChars = maxTokens * 4;
   const chunks: string[] = [];
 
-  // Split by sentences/paragraphs first
   const paragraphs = text.split(/\n\n+/);
   let currentChunk = '';
 
@@ -112,7 +246,6 @@ export function chunkText(text: string, maxTokens: number): string[] {
       if (currentChunk) {
         chunks.push(currentChunk);
       }
-      // If single paragraph is too long, split by sentences
       if (para.length >= maxChars) {
         const sentences = para.split(/(?<=[.!?])\s+/);
         currentChunk = '';
@@ -140,8 +273,9 @@ export function chunkText(text: string, maxTokens: number): string[] {
 }
 
 /**
- * Make a chat completion request using Claude CLI.
- * Converts messages array to a single prompt string.
+ * Chat completion over the CLI. The system message becomes the CLI system prompt; the rest of
+ * the conversation is sent as a transcript. maxTokens/temperature are accepted for API
+ * compatibility but the CLI does not expose them.
  */
 export async function createChatCompletion(
   messages: { role: string; content: string }[],
@@ -150,19 +284,15 @@ export async function createChatCompletion(
     temperature?: number;
   } = {}
 ): Promise<string> {
-  // Convert messages array to a prompt string
-  const parts: string[] = [];
+  void options;
+  const system = messages.filter(m => m.role === 'system').map(m => m.content).join('\n\n');
+  const turns = messages.filter(m => m.role !== 'system');
 
-  for (const msg of messages) {
-    if (msg.role === 'system') {
-      parts.push(`<system>\n${msg.content}\n</system>`);
-    } else if (msg.role === 'user') {
-      parts.push(`Human: ${msg.content}`);
-    } else if (msg.role === 'assistant') {
-      parts.push(`Assistant: ${msg.content}`);
-    }
-  }
+  const transcript = turns.length === 1 && turns[0].role === 'user'
+    ? turns[0].content
+    : turns
+        .map(m => (m.role === 'assistant' ? `Assistant: ${m.content}` : `Human: ${m.content}`))
+        .join('\n\n') + '\n\nRespond to the last Human message as the Assistant. Reply with the answer only.';
 
-  const prompt = parts.join('\n\n');
-  return callClaude(prompt);
+  return callClaudeText(system, transcript, { label: 'chat' });
 }
