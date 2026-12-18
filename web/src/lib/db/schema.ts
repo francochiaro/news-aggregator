@@ -109,6 +109,23 @@ function runMigrations(db: Database.Database) {
   if (!columnNames.includes('reading_time')) {
     db.exec('ALTER TABLE articles ADD COLUMN reading_time TEXT');
   }
+
+  const addedColumns: [string, string][] = [
+    ['newsletter', 'TEXT'],
+    ['is_junk', 'INTEGER NOT NULL DEFAULT 0'],
+    ['scrape_status', 'TEXT'],
+    ['scrape_error', 'TEXT'],
+    ['scraped_at', 'DATETIME'],
+    ['ai_summary', 'TEXT'],
+    ['ai_meta', 'TEXT'],
+    ['ai_model', 'TEXT'],
+  ];
+  for (const [name, type] of addedColumns) {
+    if (!columnNames.includes(name)) {
+      db.exec(`ALTER TABLE articles ADD COLUMN ${name} ${type}`);
+    }
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_articles_is_junk ON articles(is_junk)');
 }
 
 // Type definitions for our database entities
@@ -122,6 +139,14 @@ export interface Article {
   reading_time: string | null;
   newsletter_date: string;
   created_at: string;
+  newsletter?: string | null;
+  is_junk?: number;
+  scrape_status?: 'ok' | 'failed' | 'skipped' | 'inline' | null;
+  scrape_error?: string | null;
+  scraped_at?: string | null;
+  ai_summary?: string | null;
+  ai_meta?: string | null;
+  ai_model?: string | null;
 }
 
 export interface Topic {
