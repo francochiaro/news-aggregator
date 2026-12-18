@@ -2,6 +2,7 @@ import Database from 'better-sqlite3';
 import fs from 'fs';
 import path from 'path';
 import { backfillArticleFlags } from './backfill';
+import { purgeExpired, scheduleRetention } from './retention';
 
 const DB_PATH = process.env.DATABASE_PATH || path.join(process.cwd(), 'data', 'newsletter.db');
 
@@ -18,11 +19,14 @@ export function getDb(): Database.Database {
     db = new Database(DB_PATH);
     db.pragma('journal_mode = WAL');
     initializeSchema(db);
+    purgeExpired(db);
+    backfillArticleFlags(db);
+    scheduleRetention(getDb);
   }
   return db;
 }
 
-function initializeSchema(db: Database.Database) {
+export function initializeSchema(db: Database.Database) {
   // US-001: Articles schema
   db.exec(`
     CREATE TABLE IF NOT EXISTS articles (
@@ -94,7 +98,6 @@ function initializeSchema(db: Database.Database) {
 
   // Run migrations for existing databases
   runMigrations(db);
-  backfillArticleFlags(db);
 }
 
 function runMigrations(db: Database.Database) {
