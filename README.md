@@ -135,6 +135,8 @@ Optional:
 | `CLAUDE_MODEL` | `claude-sonnet-5` | Model for digests, the report and chat |
 | `DATABASE_PATH` | `web/data/newsletter.db` | SQLite file to use (point it at a copy for experiments) |
 | `RETENTION_HOURS` | `24` | How long articles and reports are kept; `0` disables purging |
+| `AI_MAX_CONCURRENT` | `10` | Parallel Claude CLI sessions |
+| `AI_EFFORT` | `low` | Effort level for every AI call |
 
 ### 3. Google Cloud Setup
 

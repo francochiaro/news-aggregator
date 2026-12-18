@@ -1,7 +1,7 @@
 import { Article, updateArticleDigest } from '../db';
 import { decodeTrackingUrl } from '../parsers/canonicalize';
 import { REPORT_AREAS, ReportArea } from './report-types';
-import { callClaudeJson, MODEL } from './client';
+import { AI_EFFORT, callClaudeJson, MODEL } from './client';
 
 export interface ArticleDigestMeta {
   keyFacts: string[];
@@ -31,7 +31,7 @@ interface DigestItem {
   isNews: boolean;
 }
 
-const BATCH_SIZE = 6;
+const BATCH_SIZE = 3;
 const CONTENT_CHARS = 6000;
 const MIN_CONTENT_CHARS = 400;
 const MIN_INLINE_CHARS = 150;
@@ -158,7 +158,7 @@ async function digestBatch(batch: Article[], index: number): Promise<{ digested:
   try {
     const result = await callClaudeJson<{ items: DigestItem[] }>(SYSTEM_PROMPT, user, DIGEST_SCHEMA, {
       label: `digest#${index}`,
-      effort: 'medium',
+      effort: AI_EFFORT,
       validate: value => {
         const ids = value.items.map(item => item.id);
         const missing = [...expectedIds].filter(id => !ids.includes(id));

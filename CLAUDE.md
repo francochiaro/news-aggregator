@@ -30,8 +30,8 @@ Newsletter Aggregator - A local-first web app that fetches newsletters from Gmai
 - `web/src/lib/gmail/parser.ts` - Email ingestion orchestrator with observability logging
 - `web/src/lib/gmail/service.ts` - Gmail API integration (multi-sender support)
 - `web/src/lib/gmail/auth.ts` - OAuth with AES-256 encrypted token storage
-- `web/src/lib/ai/client.ts` - Isolated Claude CLI wrapper: `callClaudeJson` (`--json-schema`, reads `structured_output`), `createChatCompletion`; no tools/MCP/settings, cwd = OS temp dir, 240s timeout, 1 retry, concurrency 3
-- `web/src/lib/ai/digest.ts` - Per-article digests (batches of 6) from scraped text, cached in `ai_summary` / `ai_meta` / `ai_model`
+- `web/src/lib/ai/client.ts` - Isolated Claude CLI wrapper: `callClaudeJson` (`--json-schema`, reads `structured_output`), `createChatCompletion`; no tools/MCP/settings, cwd = OS temp dir, 240s timeout, 1 retry, concurrency 10 (`AI_MAX_CONCURRENT`), effort `low` (`AI_EFFORT`)
+- `web/src/lib/ai/digest.ts` - Per-article digests (batches of 3) from scraped text, cached in `ai_summary` / `ai_meta` / `ai_model`
 - `web/src/lib/ai/report.ts` - v2 report: plan call (cluster, rank, assign each article once) -> write call -> deterministic repetition check (`repetition.ts`) -> at most one revise call
 - `web/src/lib/ai/report-types.ts` - `ReportV2` contract stored in `aggregations.insights` (`insights-types.ts` is the legacy v1 shape, still rendered)
 - `web/src/lib/ai/dedup.ts` - Dedupe by decoded canonical URL + normalized title
@@ -69,7 +69,7 @@ Newsletter Aggregator - A local-first web app that fetches newsletters from Gmai
 2. Gmail fetch. If auth fails (missing/expired token), it continues with articles already stored for the window and reports `stats.gmail = 'skipped:<reason>'`; routes return 401 only when the window is also empty
 3. Ingest (parsers drop junk, store `newsletter`, The Batch inline content with `scrape_status='inline'`)
 4. Junk/newsletter flags backfill (no-op unless rules changed)
-5. Scrape every non-junk article in the window without a terminal `scrape_status` (concurrency 4, one request per host at a time)
+5. Scrape every non-junk article in the window without a terminal `scrape_status` (concurrency 12, one request per host at a time)
 6. Dedupe (decoded canonical URL + normalized title)
 7. Digest articles lacking `ai_summary`
 8. Report: plan -> write -> repetition check -> optional revise
@@ -117,6 +117,8 @@ Optional:
 - `DATABASE_PATH` - SQLite file to use instead of `web/data/newsletter.db`
 - `CLAUDE_MODEL` - model for all AI calls (default `claude-sonnet-5`)
 - `RETENTION_HOURS` - hours to keep articles and reports (default 24; `0` disables purging)
+- `AI_MAX_CONCURRENT` - parallel `claude -p` sessions (default 10)
+- `AI_EFFORT` - effort level for every AI call (default `low`)
 
 ## Running Tests
 ```bash

@@ -276,7 +276,7 @@ export async function scrapeArticlesForWindow(
     onProgress?: (done: number, total: number) => void;
   } = {}
 ): Promise<WindowScrapeSummary> {
-  const { concurrency = 4, perHostDelayMs = 750, onProgress } = options;
+  const { concurrency = 12, perHostDelayMs = 750, onProgress } = options;
   const started = Date.now();
 
   const articles = getDb().prepare(`

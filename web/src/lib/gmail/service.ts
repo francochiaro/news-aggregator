@@ -2,6 +2,8 @@ import { google, gmail_v1 } from 'googleapis';
 import { getAuthenticatedClient } from './auth';
 import { parserRegistry } from '../parsers';
 
+const GMAIL_FETCH_CONCURRENCY = 10;
+
 /**
  * All supported newsletter sender addresses.
  * Includes TL;DR and additional newsletters (Not Boring, 6pages, The Batch).
@@ -71,14 +73,13 @@ export async function fetchNewsletterEmails(startDate: Date, endDate: Date): Pro
       pageToken,
     });
 
-    if (response.data.messages) {
-      for (const msg of response.data.messages) {
-        if (msg.id) {
-          const fullMessage = await fetchMessageDetails(gmail, msg.id);
-          if (fullMessage) {
-            messages.push(fullMessage);
-          }
-        }
+    const ids = (response.data.messages ?? []).map(m => m.id).filter((id): id is string => !!id);
+    for (let i = 0; i < ids.length; i += GMAIL_FETCH_CONCURRENCY) {
+      const batch = await Promise.all(
+        ids.slice(i, i + GMAIL_FETCH_CONCURRENCY).map(id => fetchMessageDetails(gmail, id))
+      );
+      for (const fullMessage of batch) {
+        if (fullMessage) messages.push(fullMessage);
       }
     }
 

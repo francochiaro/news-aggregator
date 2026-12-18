@@ -3,12 +3,14 @@ import os from 'os';
 
 export const MODEL = process.env.CLAUDE_MODEL ?? 'claude-sonnet-5';
 
-const MAX_CONCURRENT = 3;
+const MAX_CONCURRENT = Math.max(1, Number(process.env.AI_MAX_CONCURRENT ?? 10));
 const CALL_TIMEOUT_MS = 240_000;
 const MAX_ATTEMPTS = 2;
 const MAX_SYSTEM_PROMPT_ARG_CHARS = 100_000;
 
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+export const AI_EFFORT = (process.env.AI_EFFORT ?? 'low') as Effort;
 
 export interface ClaudeCallOptions {
   label?: string;

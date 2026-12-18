@@ -1,6 +1,6 @@
 import { Article } from '../db';
 import { decodeTrackingUrl } from '../parsers/canonicalize';
-import { callClaudeJson, MODEL } from './client';
+import { AI_EFFORT, callClaudeJson, MODEL } from './client';
 import { ArticleDigestMeta, parseDigestMeta, usableContent } from './digest';
 import { REPORT_AREAS, ReportArea, ReportSource, ReportV2, Signal, TopStory, WatchItem } from './report-types';
 import { extractFigures, repeatedDetails, TextSection } from './repetition';
@@ -434,7 +434,7 @@ export async function generateReport(input: ReportInput): Promise<{ report: Repo
     PLAN_SCHEMA,
     {
       label: 'report-plan',
-      effort: 'medium',
+      effort: AI_EFFORT,
       validate: plan => {
         const known = plan.stories.flatMap(s => s.articleIds).filter(id => validIds.has(id));
         if (plan.stories.length === 0 || known.length === 0) return 'no stories with valid article ids';
@@ -453,7 +453,7 @@ export async function generateReport(input: ReportInput): Promise<{ report: Repo
     WRITE_SYSTEM,
     `Write the briefing for this plan. Keep every key exactly as given.\n\n${material}`,
     DRAFT_SCHEMA,
-    { label: 'report-write', effort: 'high', validate: validateDraft(plan) }
+    { label: 'report-write', effort: AI_EFFORT, validate: validateDraft(plan) }
   );
   diagnostics.calls++;
   diagnostics.writeMs = Date.now() - started;
@@ -480,7 +480,7 @@ export async function generateReport(input: ReportInput): Promise<{ report: Repo
           material,
         ].join('\n'),
         DRAFT_SCHEMA,
-        { label: 'report-revise', effort: 'medium', validate: validateDraft(plan) }
+        { label: 'report-revise', effort: AI_EFFORT, validate: validateDraft(plan) }
       );
       diagnostics.calls++;
       draft = revised;
