@@ -9,7 +9,14 @@
     "lint": "eslint",
     "test": "jest",
     "test:watch": "jest --watch",
-    "test:coverage": "jest --coverage"
+    "test:coverage": "jest --coverage",
+    "eval": "tsx evals/run.ts",
+    "eval:e1": "tsx evals/run.ts e1",
+    "eval:e3": "tsx evals/run.ts e3",
+    "eval:e4": "tsx evals/run.ts e4",
+    "eval:e5": "tsx evals/run.ts e5",
+    "eval:typecheck": "tsc --noEmit -p evals/tsconfig.json",
+    "eval:clean": "node -e \"require('fs').rmSync('evals/out', { recursive: true, force: true })\""
   },
   "dependencies": {
     "better-sqlite3": "^12.6.2",
@@ -31,6 +38,7 @@
     "jest": "^30.2.0",
     "tailwindcss": "^4",
     "ts-jest": "^29.4.6",
+    "tsx": "^4.23.16",
     "typescript": "^5"
   }
 }

@@ -1,0 +1,45 @@
+{
+  "e1": {
+    "recordedAt": "2026-12-18",
+    "headline": {
+      "labeled": 249,
+      "junk": 149,
+      "real": 100,
+      "filterImplemented": "no",
+      "precision": null,
+      "recall": 0,
+      "falsePositives": 0,
+      "falseNegatives": 149
+    }
+  },
+  "e3": {
+    "recordedAt": "2026-12-18",
+    "headline": {
+      "sampled": 40,
+      "reachable": 34,
+      "legacyBodyYesRate": 0.8529411764705882,
+      "legacyYes": 29,
+      "legacyPartial": 2,
+      "legacyNo": 3,
+      "legacyMedianLength": 9571,
+      "legacyPagesWithBoilerplate": 12,
+      "newBodyYesRate": null,
+      "newPagesWithBoilerplate": null
+    }
+  },
+  "e5": {
+    "recordedAt": "2026-12-18",
+    "headline": {
+      "aggregationId": 45,
+      "format": "v1",
+      "sections": 6,
+      "crossSectionRepeats": 15,
+      "coherence": 4,
+      "non_repetition": 2,
+      "coverage": 4,
+      "groundedness": 2,
+      "rubricMean": 3,
+      "judgeSamples": 3
+    }
+  }
+}
