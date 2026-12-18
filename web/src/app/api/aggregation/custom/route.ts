@@ -1,17 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { runAggregationPipeline } from '@/lib/aggregation';
+import { runAggregationPipeline, AggregationUnavailableError } from '@/lib/aggregation';
 import { isAuthenticated } from '@/lib/gmail/auth';
+import { countArticlesInWindow } from '@/lib/db';
 
 export async function POST(request: NextRequest) {
   try {
-    // Check if authenticated
-    if (!isAuthenticated()) {
-      return NextResponse.json(
-        { error: 'Not authenticated. Please connect your Gmail account first.' },
-        { status: 401 }
-      );
-    }
-
     const body = await request.json();
     const { startDate, endDate } = body;
 
@@ -39,7 +32,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const result = await runAggregationPipeline(start, end);
+    const authenticated = isAuthenticated();
+    if (!authenticated && countArticlesInWindow(start.toISOString().split('T')[0], end.toISOString().split('T')[0]) === 0) {
+      return NextResponse.json(
+        { error: 'Not authenticated. Please connect your Gmail account first.' },
+        { status: 401 }
+      );
+    }
+
+    const result = await runAggregationPipeline(start, end, undefined, authenticated ? {} : { skipGmail: 'not_authenticated' });
 
     return NextResponse.json({
       success: true,
@@ -47,6 +48,9 @@ export async function POST(request: NextRequest) {
       stats: result.stats,
     });
   } catch (error) {
+    if (error instanceof AggregationUnavailableError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
     console.error('Error running custom aggregation:', error);
     return NextResponse.json(
       { error: error instanceof Error ? error.message : 'Failed to run aggregation' },

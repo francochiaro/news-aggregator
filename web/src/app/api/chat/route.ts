@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createChatCompletion, estimateTokens } from '@/lib/ai/client';
-import { getLatestAggregation, getArticlesForAggregation } from '@/lib/db';
+import { getLatestAggregation, getArticlesForAggregation, getAggregationById, Article, Aggregation } from '@/lib/db';
+import { parseDigestMeta } from '@/lib/ai/digest';
+import { parseReportV2 } from '@/lib/ai/report-types';
 
 interface ChatMessage {
   role: 'user' | 'assistant';
@@ -9,6 +11,48 @@ interface ChatMessage {
 
 // Maximum tokens for conversation history (leaving room for system prompt + articles + response)
 const MAX_CONVERSATION_TOKENS = 6000;
+const MAX_CONTEXT_CHARS = 60_000;
+const CONTENT_EXCERPT_CHARS = 1500;
+
+function articleContextBlock(article: Article, index: number): string {
+  const summary = (article.ai_summary || article.summary || '').trim();
+  const usable = article.content && (article.scrape_status === 'ok' || article.scrape_status === 'inline');
+  const excerpt = usable ? article.content!.slice(0, CONTENT_EXCERPT_CHARS).replace(/\s+/g, ' ').trim() : '';
+  const header = `[${index}] "${article.title}"${article.newsletter ? ` (${article.newsletter})` : ''}`;
+  return [header, summary, excerpt ? `Excerpt: ${excerpt}` : ''].filter(Boolean).join('\n');
+}
+
+function buildArticleContext(articles: Article[]): { context: string; used: number } {
+  const ranked = articles
+    .filter(a => !a.is_junk)
+    .sort((a, b) => (parseDigestMeta(b.ai_meta)?.importance ?? 0) - (parseDigestMeta(a.ai_meta)?.importance ?? 0));
+
+  const blocks: string[] = [];
+  let size = 0;
+  for (const article of ranked) {
+    const block = articleContextBlock(article, blocks.length + 1);
+    if (size + block.length > MAX_CONTEXT_CHARS) {
+      if (size > 0) continue;
+      blocks.push(block.slice(0, MAX_CONTEXT_CHARS));
+      break;
+    }
+    blocks.push(block);
+    size += block.length + 7;
+  }
+  return { context: blocks.join('\n\n---\n\n'), used: blocks.length };
+}
+
+function buildReportContext(aggregation: Aggregation | undefined): { context: string; used: number } {
+  const report = parseReportV2(aggregation?.insights ?? null);
+  if (!report) return { context: '', used: 0 };
+  const blocks = report.topStories.map((story, i) =>
+    `[${i + 1}] "${story.headline}"\n${story.summary}\n${story.whyItMatters}\nSources: ${story.sources.map(s => s.title).join('; ')}`
+  );
+  for (const signals of Object.values(report.signals)) {
+    for (const signal of signals) blocks.push(`[${blocks.length + 1}] ${signal.text}`);
+  }
+  return { context: blocks.join('\n\n---\n\n').slice(0, MAX_CONTEXT_CHARS), used: blocks.length };
+}
 
 /**
  * Truncate conversation history to fit within token limit.
@@ -65,28 +109,20 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Get articles for context
-    let articles: ReturnType<typeof getArticlesForAggregation> = [];
-    if (aggregationId) {
-      articles = getArticlesForAggregation(parseInt(aggregationId));
-    } else {
-      const latestAggregation = getLatestAggregation();
-      if (latestAggregation) {
-        articles = getArticlesForAggregation(latestAggregation.id);
-      }
+    const aggregation = aggregationId ? getAggregationById(parseInt(aggregationId)) : getLatestAggregation();
+    const articles = aggregation ? getArticlesForAggregation(aggregation.id) : [];
+
+    let { context: articleContext, used } = buildArticleContext(articles);
+    if (used === 0) {
+      ({ context: articleContext, used } = buildReportContext(aggregation));
     }
 
-    if (articles.length === 0) {
+    if (used === 0) {
       return NextResponse.json({
         response: "I don't have any articles to reference yet. Please generate an aggregation first to fetch articles from your newsletters.",
         hasContext: false,
       });
     }
-
-    // Build context from articles
-    const articleContext = articles
-      .map((a, i) => `[${i + 1}] "${a.title}"\n${a.summary}`)
-      .join('\n\n---\n\n');
 
     const systemPrompt = `You are a helpful assistant answering questions about a collection of tech and business news articles.
 
@@ -119,7 +155,7 @@ ${articleContext}`;
     return NextResponse.json({
       response,
       hasContext: true,
-      articleCount: articles.length,
+      articleCount: used,
       conversationTruncated: truncated,
     });
   } catch (error) {

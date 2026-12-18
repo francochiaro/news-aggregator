@@ -29,7 +29,7 @@ export interface WindowScrapeSummary {
 const USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const FETCH_TIMEOUT_MS = 20_000;
-const MAX_HTML_BYTES = 5_000_000;
+const MAX_HTML_BYTES = 10_000_000;
 const MAX_CONTENT_CHARS = 20_000;
 const MIN_CONTENT_CHARS = 400;
 

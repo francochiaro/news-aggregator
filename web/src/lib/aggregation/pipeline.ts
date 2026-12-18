@@ -1,10 +1,19 @@
-import { fetchNewsletterEmails, fetchTLDREmails, processNewsletters } from '../gmail';
-import { getArticlesByDateRange, insertAggregation, updateArticleContent, Aggregation, Article } from '../db';
-import { quickDeduplicateByUrl } from '../ai/dedup';
-import { summarizeArticles } from '../ai/summarize';
-import { detectThemesAndInsights } from '../ai/themes';
-import { generateStructuredInsights } from '../ai/insights';
-import { scrapeArticle } from '../scraper';
+import { fetchNewsletterEmails, processNewsletters, GmailMessage } from '../gmail';
+import {
+  getDb,
+  getArticlesByDateRange,
+  getArticlesByIds,
+  insertAggregation,
+  Aggregation,
+} from '../db';
+import { backfillArticleFlags } from '../db/backfill';
+import { purgeExpired } from '../db/retention';
+import { dedupeArticles } from '../ai/dedup';
+import { digestArticles } from '../ai/digest';
+import { emptyReport, generateReport } from '../ai/report';
+import { getAiCallStats } from '../ai/client';
+import { ReportV2 } from '../ai/report-types';
+import { scrapeArticlesForWindow } from '../scraper';
 
 export interface AggregationProgress {
   step: string;
@@ -12,23 +21,65 @@ export interface AggregationProgress {
   details?: string;
 }
 
+export interface AggregationStats {
+  emailsFetched: number;
+  articlesProcessed: number;
+  articlesAfterDedup: number;
+  themesDetected: number;
+  gmail: string;
+  newArticles: number;
+  junkFiltered: number;
+  scraped: number;
+  scrapeFailed: number;
+  digested: number;
+  aiCalls: number;
+  repetitionIssues: number;
+  timingsMs: Record<string, number>;
+}
+
 export interface AggregationResult {
   aggregation: Aggregation;
-  stats: {
-    emailsFetched: number;
-    articlesProcessed: number;
-    articlesAfterDedup: number;
-    themesDetected: number;
-  };
+  report: ReportV2;
+  stats: AggregationStats;
 }
 
 export interface AggregationOptions {
   scrapeContent?: boolean;
-  maxScrapeArticles?: number;
+  /** Skip the Gmail fetch and build the report from articles already stored for the window. */
+  skipGmail?: string;
+  forceDigest?: boolean;
 }
 
 /**
- * Run the full aggregation pipeline for a date range
+ * The window could not be built: Gmail is unavailable and nothing is stored for those dates.
+ */
+export class AggregationUnavailableError extends Error {
+  readonly status = 401;
+}
+
+const AUTH_ERROR = /not authenticated|invalid_grant|invalid_client|unauthori[sz]ed|\b401\b|(access|refresh) token|token (has )?(been )?(expired|revoked)|missing google_client|insufficient permission|login required/i;
+
+function authFailureReason(error: unknown): string | null {
+  const message = error instanceof Error ? error.message : String(error);
+  if (!AUTH_ERROR.test(message)) return null;
+  if (/not authenticated/i.test(message)) return 'not_authenticated';
+  if (/invalid_grant|expired|revoked/i.test(message)) return 'token_expired';
+  if (/google_client/i.test(message)) return 'oauth_not_configured';
+  return 'auth_error';
+}
+
+function toDateString(date: Date): string {
+  return date.toISOString().split('T')[0];
+}
+
+export function weeklyWindow(now = new Date()): { start: Date; end: Date } {
+  const start = new Date(now);
+  start.setDate(start.getDate() - 7);
+  return { start, end: now };
+}
+
+/**
+ * ingest -> flag junk -> scrape window -> dedupe -> digest -> plan -> write -> store.
  */
 export async function runAggregationPipeline(
   startDate: Date,
@@ -36,165 +87,137 @@ export async function runAggregationPipeline(
   onProgress?: (progress: AggregationProgress) => void,
   options: AggregationOptions = {}
 ): Promise<AggregationResult> {
-  const { scrapeContent = true, maxScrapeArticles = 20 } = options;
+  const { scrapeContent = true } = options;
+  const startStr = toDateString(startDate);
+  const endStr = toDateString(endDate);
+  const aiCallsAtStart = getAiCallStats().calls;
+  const timingsMs: Record<string, number> = {};
+  const pipelineStarted = Date.now();
+
   const report = (step: string, progress: number, details?: string) => {
     console.log(`[Pipeline] ${step} (${progress}%) ${details || ''}`);
     onProgress?.({ step, progress, details });
   };
+  const timed = async <T>(stage: string, fn: () => Promise<T> | T): Promise<T> => {
+    const started = Date.now();
+    try {
+      return await fn();
+    } finally {
+      timingsMs[stage] = Date.now() - started;
+      console.log(`[Pipeline] stage ${stage} took ${timingsMs[stage]}ms`);
+    }
+  };
 
-  // Step 1: Fetch emails from Gmail (all supported newsletters)
-  report('Fetching emails', 10, 'Connecting to Gmail...');
-  const emails = await fetchNewsletterEmails(startDate, endDate);
-  report('Fetching emails', 20, `Found ${emails.length} newsletter emails`);
+  await timed('retention', () => purgeExpired(getDb()));
 
-  // Step 2: Parse and store articles
-  report('Processing newsletters', 25, 'Extracting articles...');
-  const parseResult = await processNewsletters(emails);
-  report('Processing newsletters', 30, `Extracted ${parseResult.saved} new articles`);
+  report('Fetching emails', 5, `Window ${startStr} to ${endStr}`);
+  let emails: GmailMessage[] = [];
+  let gmail = 'ok';
+  if (options.skipGmail) {
+    gmail = `skipped:${options.skipGmail}`;
+  } else {
+    try {
+      emails = await timed('gmail', () => fetchNewsletterEmails(startDate, endDate));
+    } catch (error) {
+      const reason = authFailureReason(error);
+      if (!reason) throw error;
+      gmail = `skipped:${reason}`;
+      console.warn(`[Pipeline] Gmail unavailable (${reason}), using articles already stored for the window`);
+    }
+  }
+  report('Fetching emails', 10, gmail === 'ok' ? `Found ${emails.length} newsletter emails` : `Gmail ${gmail}`);
 
-  // Step 3: Scrape full article content (optional)
-  if (scrapeContent && parseResult.saved > 0) {
-    report('Scraping content', 35, 'Fetching article content from source URLs...');
-    await scrapeArticleContent(
-      startDate.toISOString().split('T')[0],
-      endDate.toISOString().split('T')[0],
-      maxScrapeArticles,
-      (scraped, total) => {
-        const progress = 35 + Math.floor((scraped / total) * 10);
-        report('Scraping content', progress, `Scraped ${scraped}/${total} articles`);
-      }
+  let newArticles = 0;
+  if (emails.length > 0) {
+    report('Processing newsletters', 15, 'Extracting articles...');
+    const parsed = await timed('ingest', () => processNewsletters(emails));
+    newArticles = parsed.saved;
+    report('Processing newsletters', 20, `Extracted ${parsed.saved} new articles`);
+  }
+  await timed('flags', () => backfillArticleFlags(getDb()));
+
+  const windowArticles = getArticlesByDateRange(startStr, endStr);
+  if (windowArticles.length === 0 && gmail !== 'ok') {
+    throw new AggregationUnavailableError(
+      `Gmail is not available (${gmail.replace('skipped:', '')}) and no articles are stored for ${startStr} to ${endStr}. Reconnect Gmail and try again.`
     );
-    report('Scraping content', 45, 'Content scraping complete');
   }
 
-  // Step 4: Get all articles in date range
-  const startDateStr = startDate.toISOString().split('T')[0];
-  const endDateStr = endDate.toISOString().split('T')[0];
-  let articles = getArticlesByDateRange(startDateStr, endDateStr);
-  const totalArticles = articles.length;
+  if (scrapeContent) {
+    report('Scraping content', 25, 'Fetching article content from source URLs...');
+    await timed('scrape', () =>
+      scrapeArticlesForWindow(startStr, endStr, {
+        onProgress: (done, total) => report('Scraping content', 25 + Math.floor((done / Math.max(total, 1)) * 20), `Scraped ${done}/${total}`),
+      })
+    );
+  }
 
-  // Step 5: De-duplication by URL
-  report('De-duplicating', 50, 'Removing duplicates...');
-  const beforeDedup = articles.length;
-  articles = quickDeduplicateByUrl(articles);
-  report('De-duplicating', 60, `Removed ${beforeDedup - articles.length} duplicate articles`);
+  const articles = getArticlesByDateRange(startStr, endStr);
+  const nonJunk = articles.filter(a => !a.is_junk);
+  const junkFiltered = articles.length - nonJunk.length;
 
-  // Step 6: Generate summary
-  report('Summarizing', 65, 'Generating summary with AI...');
-  const summaryResult = await summarizeArticles(articles);
-  report('Summarizing', 75, 'Summary generated');
+  report('De-duplicating', 48, 'Removing duplicates...');
+  const dedup = await timed('dedupe', () => dedupeArticles(nonJunk));
+  report('De-duplicating', 50, `Removed ${dedup.removed} duplicate articles`);
 
-  // Step 7: Detect themes (for database linking)
-  report('Analyzing themes', 78, 'Detecting themes...');
-  const themesResult = await detectThemesAndInsights(articles);
-  report('Analyzing themes', 82, `Found ${themesResult.themes.length} themes`);
+  report('Digesting articles', 52, `Summarizing ${dedup.kept.length} articles from their content...`);
+  const digest = await timed('digest', () =>
+    digestArticles(dedup.kept, {
+      force: options.forceDigest,
+      onProgress: (done, total) => report('Digesting articles', 52 + Math.floor((done / Math.max(total, 1)) * 23), `Batch ${done}/${total}`),
+    })
+  );
 
-  // Step 8: Generate structured insights with tailored prompts
-  report('Generating insights', 85, 'Generating structured insights...');
-  const structuredInsights = await generateStructuredInsights(articles);
-  report('Generating insights', 92, 'Insights generated');
+  const keptArticles = getArticlesByIds(dedup.kept.map(a => a.id));
+  const scraped = nonJunk.filter(a => a.scrape_status === 'ok' || a.scrape_status === 'inline').length;
+  const scrapeFailed = nonJunk.filter(a => a.scrape_status === 'failed').length;
+  const counts = { articlesIn: articles.length, junkFiltered, scraped };
 
-  // Store as JSON string
-  const insightsText = JSON.stringify(structuredInsights);
+  report('Writing report', 78, 'Planning and writing the report...');
+  const { report: reportV2, diagnostics } = keptArticles.length > 0
+    ? await timed('report', () => generateReport({ articles: keptArticles, duplicatesOf: dedup.duplicatesOf, counts }))
+    : { report: emptyReport(counts), diagnostics: { violationsAfter: [] as string[] } };
 
-  // Step 9: Save aggregation to database
   report('Saving', 95, 'Saving aggregation...');
   const aggregation = insertAggregation(
     {
-      start_date: startDateStr,
-      end_date: endDateStr,
-      summary: summaryResult.summary,
-      insights: insightsText,
+      start_date: startStr,
+      end_date: endStr,
+      summary: reportV2.brief,
+      insights: JSON.stringify(reportV2),
     },
-    articles.map(a => a.id)
+    keptArticles.map(a => a.id)
   );
 
-  report('Complete', 100, 'Aggregation complete!');
-
-  return {
-    aggregation,
-    stats: {
-      emailsFetched: emails.length,
-      articlesProcessed: totalArticles,
-      articlesAfterDedup: articles.length,
-      themesDetected: themesResult.themes.length,
-    },
+  timingsMs.total = Date.now() - pipelineStarted;
+  const stats: AggregationStats = {
+    emailsFetched: emails.length,
+    articlesProcessed: articles.length,
+    articlesAfterDedup: keptArticles.length,
+    themesDetected: reportV2.topStories.length,
+    gmail,
+    newArticles,
+    junkFiltered,
+    scraped,
+    scrapeFailed,
+    digested: digest.digested,
+    aiCalls: getAiCallStats().calls - aiCallsAtStart,
+    repetitionIssues: diagnostics.violationsAfter.length,
+    timingsMs,
   };
+
+  report('Complete', 100, 'Aggregation complete!');
+  console.log('[Pipeline] stats', JSON.stringify(stats));
+  return { aggregation, report: reportV2, stats };
 }
 
 /**
  * Run weekly aggregation (last 7 days)
  */
 export async function runWeeklyAggregation(
-  onProgress?: (progress: AggregationProgress) => void
+  onProgress?: (progress: AggregationProgress) => void,
+  options: AggregationOptions = {}
 ): Promise<AggregationResult> {
-  const endDate = new Date();
-  const startDate = new Date();
-  startDate.setDate(startDate.getDate() - 7);
-
-  return runAggregationPipeline(startDate, endDate, onProgress);
-}
-
-/**
- * Format insights into a readable string
- */
-function formatInsights(insights: {
-  themes: { name: string; description: string; articleCount: number }[];
-  mainInsight: string;
-  trends: string[];
-}): string {
-  let result = `**Main Insight:** ${insights.mainInsight}\n\n`;
-
-  if (insights.themes.length > 0) {
-    result += '**Key Themes:**\n';
-    for (const theme of insights.themes) {
-      result += `- **${theme.name}** (${theme.articleCount} articles): ${theme.description}\n`;
-    }
-    result += '\n';
-  }
-
-  if (insights.trends.length > 0) {
-    result += '**Emerging Trends:**\n';
-    for (const trend of insights.trends) {
-      result += `- ${trend}\n`;
-    }
-  }
-
-  return result;
-}
-
-/**
- * Scrape full content for articles without content
- */
-async function scrapeArticleContent(
-  startDate: string,
-  endDate: string,
-  maxArticles: number,
-  onProgress?: (scraped: number, total: number) => void
-): Promise<void> {
-  const articles = getArticlesByDateRange(startDate, endDate)
-    .filter(a => !a.content || a.content.trim() === '');
-
-  const toScrape = articles.slice(0, maxArticles);
-  let scraped = 0;
-
-  for (const article of toScrape) {
-    try {
-      const result = await scrapeArticle(article.source_url);
-
-      if (result.content && !result.error) {
-        updateArticleContent(article.id, result.content, result.finalUrl);
-      }
-    } catch (error) {
-      console.error(`Failed to scrape article ${article.id}:`, error);
-    }
-
-    scraped++;
-    onProgress?.(scraped, toScrape.length);
-
-    // Small delay between requests to be respectful
-    if (scraped < toScrape.length) {
-      await new Promise(resolve => setTimeout(resolve, 500));
-    }
-  }
+  const { start, end } = weeklyWindow();
+  return runAggregationPipeline(start, end, onProgress, options);
 }
