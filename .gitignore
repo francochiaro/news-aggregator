@@ -1,0 +1,11 @@
+.DS_Store
+*.log
+.env*
+!web/.env.example
+
+web/data/
+web/evals/out/
+web/test-results/
+web/playwright-report/
+web/blob-report/
+screenshots/
