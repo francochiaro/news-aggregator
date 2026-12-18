@@ -17,7 +17,7 @@ Newsletter Aggregator - A local-first web app that fetches newsletters from Gmai
 - `web/src/app/articles/page.tsx` - Articles list
 - `web/src/app/chat/page.tsx` - Chat interface
 - `web/src/app/settings/page.tsx` - Settings/Gmail connection
-- `web/src/components/` - Reusable components (Navigation, ArticleCard, DateRangePicker)
+- `web/src/components/` - Reusable components (Navigation, DateRangePicker, InsightCard); `report/` (v2 report reader + legacy v1 view), `articles/`, `ui/` primitives. Design tokens live in `web/src/app/globals.css` (`@theme`, light + dark)
 
 ### Backend (API Routes)
 - `web/src/app/api/aggregation/` - Aggregation endpoints (weekly, custom, latest)
@@ -91,6 +91,7 @@ AI features use Claude Code CLI (`claude` command) — no API key needed, requir
 ```bash
 cd web
 npm test
+npm run test:e2e   # Playwright on system Chrome; needs E2E_DATABASE_PATH pointing at a DB copy
 ```
 
 ## Known Quirks

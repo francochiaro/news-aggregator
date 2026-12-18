@@ -1,56 +1,117 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import DateRangePicker from '@/components/DateRangePicker';
-import MarkdownRenderer from '@/components/MarkdownRenderer';
-import InsightCard from '@/components/InsightCard';
-import { StructuredInsights, parseStructuredInsights } from '@/lib/ai/insights-types';
+import ReportHeader from '@/components/report/ReportHeader';
+import ReportV2View from '@/components/report/ReportV2View';
+import LegacyReport from '@/components/report/LegacyReport';
+import { ReportBodySkeleton, ReportHeaderSkeleton } from '@/components/report/ReportSkeleton';
+import EmptyReport from '@/components/report/EmptyReport';
+import type { AggregationRecord, AggregationSummary, ReportArticle } from '@/components/report/types';
+import Alert from '@/components/ui/Alert';
+import Button from '@/components/ui/Button';
+import Spinner from '@/components/ui/Spinner';
+import Toast, { type ToastMessage } from '@/components/ui/Toast';
+import { ArrowRightIcon } from '@/components/ui/icons';
+import { parseReportV2 } from '@/lib/ai/report-types';
 
-interface Aggregation {
-  id: number;
-  start_date: string;
-  end_date: string;
-  summary: string;
-  insights: string | null;
-  created_at: string;
+function updateSearchParams(update: (params: URLSearchParams) => void) {
+  const params = new URLSearchParams(window.location.search);
+  update(params);
+  const query = params.toString();
+  window.history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`);
 }
 
-interface Article {
-  id: number;
-  title: string;
-  summary: string;
-  source_url: string;
-  newsletter_date: string;
+function readAuthToast(params: URLSearchParams): ToastMessage | null {
+  const auth = params.get('auth');
+  if (auth === 'success') return { tone: 'success', title: 'Gmail connected', description: 'You can now generate reports from your inbox.' };
+  if (auth === 'error') {
+    return { tone: 'error', title: 'Could not connect Gmail', description: params.get('message') ?? 'Authentication failed.' };
+  }
+  return null;
 }
 
 export default function SummaryPage() {
-  const [aggregation, setAggregation] = useState<Aggregation | null>(null);
-  const [articles, setArticles] = useState<Article[]>([]);
+  const [aggregation, setAggregation] = useState<AggregationRecord | null>(null);
+  const [articles, setArticles] = useState<ReportArticle[]>([]);
+  const [reports, setReports] = useState<AggregationSummary[]>([]);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showDatePicker, setShowDatePicker] = useState(false);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const requestRef = useRef(0);
 
-  useEffect(() => {
-    fetchLatestAggregation();
-  }, []);
-
-  const fetchLatestAggregation = async () => {
+  const loadReport = useCallback(async (id: number | null): Promise<void> => {
+    const requestId = ++requestRef.current;
+    setLoading(true);
+    setLoadError(null);
     try {
-      setLoading(true);
-      const res = await fetch('/api/aggregation/latest');
+      const res = await fetch(id === null ? '/api/aggregation/latest' : `/api/aggregation/latest?id=${id}`);
       const data = await res.json();
+      if (requestId !== requestRef.current) return;
 
-      if (data.aggregation) {
-        setAggregation(data.aggregation);
-        setArticles(data.articles || []);
+      if (res.status === 404 && id !== null) {
+        updateSearchParams((p) => p.delete('report'));
+        setSelectedId(null);
+        await loadReport(null);
+        return;
       }
+      if (!res.ok) throw new Error(data.error || 'Failed to load aggregation');
+
+      setAggregation(data.aggregation ?? null);
+      setArticles(data.articles ?? []);
     } catch (err) {
-      setError('Failed to load aggregation');
+      if (requestId !== requestRef.current) return;
+      setLoadError('Failed to load aggregation');
       console.error(err);
     } finally {
-      setLoading(false);
+      if (requestId === requestRef.current) {
+        setLoading(false);
+        setHasLoaded(true);
+      }
     }
+  }, []);
+
+  const loadReports = useCallback(async () => {
+    try {
+      const res = await fetch('/api/aggregations');
+      if (!res.ok) return;
+      const data = await res.json();
+      setReports(data.aggregations ?? []);
+    } catch (err) {
+      console.error(err);
+    }
+  }, []);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const authToast = readAuthToast(params);
+    const requested = Number(params.get('report'));
+    const initialId = Number.isInteger(requested) && requested > 0 ? requested : null;
+
+    if (params.has('auth') || params.has('message')) {
+      updateSearchParams((p) => {
+        p.delete('auth');
+        p.delete('message');
+      });
+    }
+
+    void (async () => {
+      if (authToast) setToast(authToast);
+      if (initialId !== null) setSelectedId(initialId);
+      await Promise.all([loadReport(initialId), loadReports()]);
+    })();
+  }, [loadReport, loadReports]);
+
+  const refreshAfterGeneration = async () => {
+    setSelectedId(null);
+    updateSearchParams((p) => p.delete('report'));
+    await Promise.all([loadReport(null), loadReports()]);
   };
 
   const runWeeklyAggregation = async () => {
@@ -66,7 +127,7 @@ export default function SummaryPage() {
       }
 
       setAggregation(data.aggregation);
-      await fetchLatestAggregation();
+      await refreshAfterGeneration();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to generate aggregation');
     } finally {
@@ -92,7 +153,7 @@ export default function SummaryPage() {
       }
 
       setAggregation(data.aggregation);
-      await fetchLatestAggregation();
+      await refreshAfterGeneration();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to generate aggregation');
     } finally {
@@ -100,456 +161,103 @@ export default function SummaryPage() {
     }
   };
 
-  const formatDate = (dateStr: string) => {
-    return new Date(dateStr).toLocaleDateString('en-US', {
-      weekday: 'short',
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-    });
+  const selectReport = (id: number) => {
+    setSelectedId(id);
+    updateSearchParams((p) => p.set('report', String(id)));
+    void loadReport(id);
   };
 
-  // Parse structured insights or fallback to legacy format
-  const structuredInsights: StructuredInsights | null = aggregation?.insights
-    ? parseStructuredInsights(aggregation.insights)
-    : null;
+  const dismissToast = useCallback(() => setToast(null), []);
 
-  const isLegacyInsights = aggregation?.insights && !structuredInsights;
-
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center min-h-[400px]">
-        <div
-          className="text-sm"
-          style={{ color: 'var(--color-text-muted)' }}
-        >
-          Loading...
-        </div>
-      </div>
-    );
-  }
+  const reportV2 = aggregation ? parseReportV2(aggregation.insights) : null;
 
   return (
     <div>
-      {/* Page Header - Subtitle left, buttons right */}
-      <div className="mb-5">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          {/* Subtitle - Left */}
-          <p
-            className="text-base"
-            style={{ color: 'var(--color-text-secondary)' }}
-          >
-            Your tech &amp; business newsletter digest
-          </p>
+      {hasLoaded ? (
+        <ReportHeader
+          aggregation={aggregation}
+          reports={reports}
+          selectedId={selectedId}
+          onSelectReport={selectReport}
+          generating={generating}
+          datePickerOpen={showDatePicker}
+          onToggleDatePicker={() => setShowDatePicker(!showDatePicker)}
+          onGenerateWeekly={runWeeklyAggregation}
+          articleCount={articles.length}
+        />
+      ) : (
+        <ReportHeaderSkeleton />
+      )}
 
-          {/* Buttons - Right */}
-          <div className="flex flex-col sm:flex-row gap-3">
-            <button
-              onClick={() => setShowDatePicker(!showDatePicker)}
-              className="px-4 py-2.5 text-sm font-medium rounded-lg transition-colors border"
-              style={{
-                color: 'var(--color-text-secondary)',
-                borderColor: 'var(--color-border)',
-                backgroundColor: 'transparent',
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.backgroundColor = 'var(--color-bg-tertiary)';
-                e.currentTarget.style.color = 'var(--color-text-primary)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.backgroundColor = 'transparent';
-                e.currentTarget.style.color = 'var(--color-text-secondary)';
-              }}
-            >
-              Custom Range
-            </button>
-            <button
-              onClick={runWeeklyAggregation}
-              disabled={generating}
-              className="px-5 py-2.5 text-sm font-medium text-white rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-              style={{
-                backgroundColor: 'var(--color-accent)',
-              }}
-              onMouseEnter={(e) => {
-                if (!generating) {
-                  e.currentTarget.style.backgroundColor = 'var(--color-accent-hover)';
-                }
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.backgroundColor = 'var(--color-accent)';
-              }}
-            >
-              {generating ? 'Generating...' : 'Generate Weekly'}
-            </button>
-          </div>
+      {(showDatePicker || error || generating) && (
+        <div className="mt-6 space-y-3">
+          {showDatePicker && (
+            <div id="custom-range-panel">
+              <DateRangePicker
+                onGenerate={runCustomAggregation}
+                onCancel={() => setShowDatePicker(false)}
+                disabled={generating}
+              />
+            </div>
+          )}
+
+          {error && <Alert tone="error">{error}</Alert>}
+
+          {generating && (
+            <Alert tone="info">
+              <Spinner className="mt-0.5 size-4" />
+              <span>Generating aggregation... This may take a minute.</span>
+            </Alert>
+          )}
         </div>
+      )}
+
+      <div className="mt-8 sm:mt-10" aria-busy={loading}>
+        {loadError ? (
+          <Alert
+            tone="error"
+            action={
+              <Button size="sm" variant="secondary" onClick={() => void loadReport(selectedId)}>
+                Retry
+              </Button>
+            }
+          >
+            {loadError}
+          </Alert>
+        ) : loading ? (
+          <>
+            <span className="sr-only" role="status">
+              Loading report
+            </span>
+            <ReportBodySkeleton />
+          </>
+        ) : !aggregation ? (
+          <EmptyReport
+            generating={generating}
+            datePickerOpen={showDatePicker}
+            onGenerateWeekly={runWeeklyAggregation}
+            onToggleDatePicker={() => setShowDatePicker(!showDatePicker)}
+          />
+        ) : reportV2 ? (
+          <ReportV2View report={reportV2} articles={articles} />
+        ) : (
+          <>
+            <LegacyReport aggregation={aggregation} />
+            <footer className="mt-10 flex flex-col gap-3 border-t border-border pt-5 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-sm text-muted tabular-nums">{articles.length} articles in this digest</p>
+              <Link
+                href="/articles"
+                className="inline-flex h-10 items-center gap-1.5 self-start text-sm font-medium text-accent hover:text-accent-hover sm:self-auto"
+              >
+                View all articles
+                <ArrowRightIcon className="size-4" />
+              </Link>
+            </footer>
+          </>
+        )}
       </div>
 
-      {showDatePicker && (
-        <div className="mb-4">
-          <DateRangePicker
-            onGenerate={runCustomAggregation}
-            onCancel={() => setShowDatePicker(false)}
-            disabled={generating}
-          />
-        </div>
-      )}
-
-      {error && (
-        <div
-          className="mb-4 px-4 py-3 rounded-lg text-sm"
-          style={{
-            backgroundColor: 'var(--color-error-bg)',
-            color: 'var(--color-error)',
-          }}
-        >
-          {error}
-        </div>
-      )}
-
-      {generating && (
-        <div
-          className="mb-4 px-4 py-3 rounded-lg text-sm"
-          style={{
-            backgroundColor: 'var(--color-info-bg)',
-            color: 'var(--color-text-secondary)',
-          }}
-        >
-          <div className="flex items-center gap-3">
-            <div
-              className="animate-spin h-4 w-4 border-2 rounded-full"
-              style={{
-                borderColor: 'var(--color-border)',
-                borderTopColor: 'var(--color-accent)',
-              }}
-            />
-            <span>Generating aggregation... This may take a minute.</span>
-          </div>
-        </div>
-      )}
-
-      {!aggregation ? (
-        <div
-          className="rounded-xl border py-12 px-8 text-center"
-          style={{
-            backgroundColor: 'var(--color-bg-secondary)',
-            borderColor: 'var(--color-border)',
-          }}
-        >
-          <h2
-            className="text-xl font-semibold mb-2"
-            style={{ color: 'var(--color-text-primary)' }}
-          >
-            No summaries yet
-          </h2>
-          <p
-            className="mb-6 max-w-sm mx-auto"
-            style={{ color: 'var(--color-text-secondary)' }}
-          >
-            Connect your Gmail and generate your first weekly summary to get started.
-          </p>
-          <button
-            onClick={runWeeklyAggregation}
-            disabled={generating}
-            className="px-5 py-2.5 text-sm font-medium text-white rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            style={{ backgroundColor: 'var(--color-accent)' }}
-            onMouseEnter={(e) => {
-              if (!generating) {
-                e.currentTarget.style.backgroundColor = 'var(--color-accent-hover)';
-              }
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.backgroundColor = 'var(--color-accent)';
-            }}
-          >
-            Generate First Summary
-          </button>
-        </div>
-      ) : (
-        <div>
-          {/* Date Range Meta */}
-          <div
-            className="flex items-center justify-between py-2 px-4 rounded-lg mb-4"
-            style={{ backgroundColor: 'var(--color-bg-tertiary)' }}
-          >
-            <span
-              className="text-sm"
-              style={{ color: 'var(--color-text-secondary)' }}
-            >
-              {formatDate(aggregation.start_date)} — {formatDate(aggregation.end_date)}
-            </span>
-            <span
-              className="text-xs"
-              style={{ color: 'var(--color-text-muted)' }}
-            >
-              Generated {formatDate(aggregation.created_at)}
-            </span>
-          </div>
-
-          {/* Two-Column Layout */}
-          <div className="flex flex-col lg:flex-row gap-5">
-            {/* Left Column - Weekly Summary (40%) */}
-            <div className="lg:w-[40%]">
-              <div
-                className="rounded-xl border p-5 sm:p-6 h-full"
-                style={{
-                  backgroundColor: 'var(--color-bg-secondary)',
-                  borderColor: 'var(--color-border)',
-                }}
-              >
-                <h2
-                  className="text-lg font-semibold mb-4"
-                  style={{ color: 'var(--color-text-primary)' }}
-                >
-                  Weekly Summary
-                </h2>
-                <div className="prose-container" style={{ maxWidth: '65ch' }}>
-                  <MarkdownRenderer content={aggregation.summary} />
-                </div>
-              </div>
-            </div>
-
-            {/* Right Column - Key Insights (60%) */}
-            <div className="lg:w-[60%]">
-              <div className="space-y-3">
-                <h2
-                  className="text-lg font-semibold mb-3"
-                  style={{ color: 'var(--color-text-primary)' }}
-                >
-                  Key Insights
-                </h2>
-
-                {/* Structured Insights Cards */}
-                {structuredInsights ? (
-                  <>
-                    {/* Executive Overview - Expanded by default */}
-                    <InsightCard
-                      title="Executive Overview"
-                      summary={structuredInsights.executiveOverview.mainInsight}
-                      defaultExpanded={true}
-                    >
-                      <div className="space-y-3 pt-2">
-                        {/* Main Insight */}
-                        <div>
-                          <h4
-                            className="text-xs font-semibold uppercase tracking-wide mb-2"
-                            style={{ color: 'var(--color-text-muted)' }}
-                          >
-                            Main Insight
-                          </h4>
-                          <p
-                            className="text-sm leading-relaxed"
-                            style={{ color: 'var(--color-text-secondary)' }}
-                          >
-                            {structuredInsights.executiveOverview.mainInsight}
-                          </p>
-                        </div>
-
-                        {/* Key Themes */}
-                        {structuredInsights.executiveOverview.keyThemes.length > 0 && (
-                          <div>
-                            <h4
-                              className="text-xs font-semibold uppercase tracking-wide mb-2"
-                              style={{ color: 'var(--color-text-muted)' }}
-                            >
-                              Key Themes
-                            </h4>
-                            <div className="space-y-1.5">
-                              {structuredInsights.executiveOverview.keyThemes.map((theme, i) => (
-                                <div
-                                  key={i}
-                                  className="flex items-center justify-between text-sm"
-                                >
-                                  <span style={{ color: 'var(--color-text-secondary)' }}>
-                                    {theme.name}
-                                  </span>
-                                  <span
-                                    className="text-xs px-2 py-0.5 rounded-full"
-                                    style={{
-                                      backgroundColor: 'var(--color-bg-tertiary)',
-                                      color: 'var(--color-text-muted)',
-                                    }}
-                                  >
-                                    {theme.articleCount} articles
-                                  </span>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Emerging Trends */}
-                        {structuredInsights.executiveOverview.emergingTrends.length > 0 && (
-                          <div>
-                            <h4
-                              className="text-xs font-semibold uppercase tracking-wide mb-2"
-                              style={{ color: 'var(--color-text-muted)' }}
-                            >
-                              Emerging Trends
-                            </h4>
-                            <ul className="space-y-1.5">
-                              {structuredInsights.executiveOverview.emergingTrends.map((trend, i) => (
-                                <li
-                                  key={i}
-                                  className="text-sm flex items-start gap-2"
-                                  style={{ color: 'var(--color-text-secondary)' }}
-                                >
-                                  <span style={{ color: 'var(--color-accent)' }}>•</span>
-                                  {trend}
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-                      </div>
-                    </InsightCard>
-
-                    {/* Market & Competitive Moves */}
-                    {structuredInsights.marketMoves.bullets.length > 0 && (
-                      <InsightCard
-                        title="Market & Competitive Moves"
-                        summary={structuredInsights.marketMoves.summary}
-                      >
-                        <ul className="space-y-1.5 pt-2">
-                          {structuredInsights.marketMoves.bullets.map((bullet, i) => (
-                            <li
-                              key={i}
-                              className="text-sm flex items-start gap-2"
-                              style={{ color: 'var(--color-text-secondary)' }}
-                            >
-                              <span style={{ color: 'var(--color-accent)' }}>•</span>
-                              {bullet}
-                            </li>
-                          ))}
-                        </ul>
-                      </InsightCard>
-                    )}
-
-                    {/* Technology & Architecture Shifts */}
-                    {structuredInsights.techShifts.bullets.length > 0 && (
-                      <InsightCard
-                        title="Technology & Architecture Shifts"
-                        summary={structuredInsights.techShifts.summary}
-                      >
-                        <ul className="space-y-1.5 pt-2">
-                          {structuredInsights.techShifts.bullets.map((bullet, i) => (
-                            <li
-                              key={i}
-                              className="text-sm flex items-start gap-2"
-                              style={{ color: 'var(--color-text-secondary)' }}
-                            >
-                              <span style={{ color: 'var(--color-accent)' }}>•</span>
-                              {bullet}
-                            </li>
-                          ))}
-                        </ul>
-                      </InsightCard>
-                    )}
-
-                    {/* Industry Impact & Use Cases */}
-                    {structuredInsights.industryImpact.industries.length > 0 && (
-                      <InsightCard
-                        title="Industry Impact & Use Cases"
-                        summary={structuredInsights.industryImpact.summary}
-                      >
-                        <div className="space-y-3 pt-2">
-                          {structuredInsights.industryImpact.industries.map((industry, i) => (
-                            <div key={i}>
-                              <h4
-                                className="text-xs font-semibold uppercase tracking-wide mb-1.5"
-                                style={{ color: 'var(--color-text-muted)' }}
-                              >
-                                {industry.name}
-                              </h4>
-                              <ul className="space-y-1.5">
-                                {industry.bullets.map((bullet, j) => (
-                                  <li
-                                    key={j}
-                                    className="text-sm flex items-start gap-2"
-                                    style={{ color: 'var(--color-text-secondary)' }}
-                                  >
-                                    <span style={{ color: 'var(--color-accent)' }}>•</span>
-                                    {bullet}
-                                  </li>
-                                ))}
-                              </ul>
-                            </div>
-                          ))}
-                        </div>
-                      </InsightCard>
-                    )}
-
-                    {/* Economic & Policy Signals */}
-                    {structuredInsights.policySignals.bullets.length > 0 && (
-                      <InsightCard
-                        title="Economic & Policy Signals"
-                        summary={structuredInsights.policySignals.summary}
-                      >
-                        <ul className="space-y-1.5 pt-2">
-                          {structuredInsights.policySignals.bullets.map((bullet, i) => (
-                            <li
-                              key={i}
-                              className="text-sm flex items-start gap-2"
-                              style={{ color: 'var(--color-text-secondary)' }}
-                            >
-                              <span style={{ color: 'var(--color-accent)' }}>•</span>
-                              {bullet}
-                            </li>
-                          ))}
-                        </ul>
-                      </InsightCard>
-                    )}
-                  </>
-                ) : isLegacyInsights ? (
-                  /* Legacy Insights - Single card with markdown */
-                  <InsightCard
-                    title="Key Insights"
-                    summary="View the key insights from this week's articles"
-                    defaultExpanded={true}
-                  >
-                    <div className="pt-2">
-                      <MarkdownRenderer content={aggregation.insights!} />
-                    </div>
-                  </InsightCard>
-                ) : (
-                  <p
-                    className="text-sm"
-                    style={{ color: 'var(--color-text-muted)' }}
-                  >
-                    No insights available for this aggregation.
-                  </p>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Article Count - Footer style */}
-          <div
-            className="flex items-center justify-between pt-4 mt-6 border-t"
-            style={{ borderColor: 'var(--color-border)' }}
-          >
-            <p
-              className="text-sm"
-              style={{ color: 'var(--color-text-muted)' }}
-            >
-              {articles.length} articles in this digest
-            </p>
-            <a
-              href="/articles"
-              className="text-sm font-medium transition-colors"
-              style={{ color: 'var(--color-accent)' }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.color = 'var(--color-accent-hover)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.color = 'var(--color-accent)';
-              }}
-            >
-              View all articles →
-            </a>
-          </div>
-        </div>
-      )}
+      <Toast toast={toast} onDismiss={dismissToast} />
     </div>
   );
 }

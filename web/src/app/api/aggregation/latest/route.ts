@@ -1,16 +1,29 @@
-import { NextResponse } from 'next/server';
-import { getLatestAggregation, getArticlesForAggregation } from '@/lib/db';
+import { NextRequest, NextResponse } from 'next/server';
+import { getLatestAggregation, getAggregationById, getArticlesForAggregation } from '@/lib/db';
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
-    const aggregation = getLatestAggregation();
+    const idParam = request.nextUrl.searchParams.get('id');
+    const requestedId = idParam === null ? null : Number(idParam);
+
+    if (requestedId !== null && (!Number.isInteger(requestedId) || requestedId <= 0)) {
+      return NextResponse.json({ error: 'id must be a positive integer' }, { status: 400 });
+    }
+
+    const aggregation = requestedId === null ? getLatestAggregation() : getAggregationById(requestedId);
 
     if (!aggregation) {
-      return NextResponse.json({
-        aggregation: null,
-        articles: [],
-        message: 'No aggregations found. Run your first aggregation to get started.',
-      });
+      return NextResponse.json(
+        {
+          aggregation: null,
+          articles: [],
+          message:
+            requestedId === null
+              ? 'No aggregations found. Run your first aggregation to get started.'
+              : 'Aggregation not found.',
+        },
+        { status: requestedId === null ? 200 : 404 }
+      );
     }
 
     const articles = getArticlesForAggregation(aggregation.id);

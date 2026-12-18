@@ -222,3 +222,100 @@ export function articleExistsByUrl(url: string): boolean {
   const result = db.prepare('SELECT 1 FROM articles WHERE source_url = ?').get(url);
   return !!result;
 }
+
+export interface FeedbackState {
+  isRelevant: boolean;
+}
+
+/** One query for every article's feedback; the first row per article wins, matching getFeedbackForArticle. */
+export function getFeedbackByArticleId(): Map<number, FeedbackState> {
+  const db = getDb();
+  const rows = db.prepare(`
+    SELECT article_id, is_relevant FROM user_feedback
+    WHERE id IN (SELECT MIN(id) FROM user_feedback GROUP BY article_id)
+  `).all() as { article_id: number; is_relevant: number }[];
+  return new Map(rows.map(r => [r.article_id, { isRelevant: Boolean(r.is_relevant) }]));
+}
+
+export interface ArticleQuery {
+  aggregationId?: number;
+  q?: string;
+  newsletter?: string;
+  includeJunk?: boolean;
+  lean?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+const LEAN_EXCLUDED_COLUMNS = new Set(['content', 'ai_meta']);
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, ch => `\\${ch}`);
+}
+
+function buildArticleFilter(query: ArticleQuery, options: { applyNewsletter: boolean; applySearch: boolean }) {
+  const joins: string[] = [];
+  const where: string[] = [];
+  const params: (string | number)[] = [];
+
+  if (query.aggregationId !== undefined) {
+    joins.push('JOIN aggregation_articles aa ON aa.article_id = a.id AND aa.aggregation_id = ?');
+    params.push(query.aggregationId);
+  }
+  if (!query.includeJunk) {
+    where.push('COALESCE(a.is_junk, 0) = 0');
+  }
+  if (options.applySearch && query.q) {
+    const pattern = `%${escapeLike(query.q)}%`;
+    where.push("(a.title LIKE ? ESCAPE '\\' OR a.summary LIKE ? ESCAPE '\\' OR COALESCE(a.ai_summary, '') LIKE ? ESCAPE '\\')");
+    params.push(pattern, pattern, pattern);
+  }
+  if (options.applyNewsletter && query.newsletter) {
+    where.push('a.newsletter = ?');
+    params.push(query.newsletter);
+  }
+
+  return {
+    from: `FROM articles a ${joins.join(' ')}`,
+    where,
+    params,
+  };
+}
+
+function whereClause(conditions: string[]): string {
+  return conditions.length ? ` WHERE ${conditions.join(' AND ')}` : '';
+}
+
+export function queryArticles(query: ArticleQuery): Article[] {
+  const db = getDb();
+  const columns = (db.pragma('table_info(articles)') as { name: string }[])
+    .map(c => c.name)
+    .filter(name => !query.lean || !LEAN_EXCLUDED_COLUMNS.has(name))
+    .map(name => `a."${name}"`)
+    .join(', ');
+  const { from, where, params } = buildArticleFilter(query, { applyNewsletter: true, applySearch: true });
+  const paging = query.limit !== undefined ? ' LIMIT ? OFFSET ?' : '';
+  const pagingParams = query.limit !== undefined ? [query.limit, query.offset ?? 0] : [];
+  return db
+    .prepare(`SELECT ${columns} ${from}${whereClause(where)} ORDER BY a.newsletter_date DESC, a.id ASC${paging}`)
+    .all(...params, ...pagingParams) as Article[];
+}
+
+export function countArticles(query: ArticleQuery): number {
+  const db = getDb();
+  const { from, where, params } = buildArticleFilter(query, { applyNewsletter: true, applySearch: true });
+  const row = db.prepare(`SELECT COUNT(*) AS total ${from}${whereClause(where)}`).get(...params) as { total: number };
+  return row.total;
+}
+
+/** Newsletter counts for the scope (report + junk filter), ignoring the search and newsletter filters. */
+export function getNewsletterCounts(query: ArticleQuery): { name: string; count: number }[] {
+  const db = getDb();
+  const { from, where, params } = buildArticleFilter(query, { applyNewsletter: false, applySearch: false });
+  return db
+    .prepare(
+      `SELECT a.newsletter AS name, COUNT(*) AS count ${from}${whereClause([...where, 'a.newsletter IS NOT NULL'])}
+       GROUP BY a.newsletter ORDER BY count DESC, name ASC`,
+    )
+    .all(...params) as { name: string; count: number }[];
+}

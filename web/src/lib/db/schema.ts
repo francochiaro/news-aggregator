@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import fs from 'fs';
 import path from 'path';
 
 const DB_PATH = process.env.DATABASE_PATH || path.join(process.cwd(), 'data', 'newsletter.db');
@@ -8,7 +9,6 @@ let db: Database.Database | null = null;
 export function getDb(): Database.Database {
   if (!db) {
     // Ensure data directory exists
-    const fs = require('fs');
     const dataDir = path.dirname(DB_PATH);
     if (!fs.existsSync(dataDir)) {
       fs.mkdirSync(dataDir, { recursive: true });
