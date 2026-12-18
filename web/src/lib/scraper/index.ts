@@ -149,7 +149,7 @@ function extractArticleContent(html: string): {
   excerpt?: string;
 } {
   // Remove scripts, styles, and comments
-  let cleanHtml = html
+  const cleanHtml = html
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/<script[\s\S]*?<\/script>/gi, '')
     .replace(/<style[\s\S]*?<\/style>/gi, '')

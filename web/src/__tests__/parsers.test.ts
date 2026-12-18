@@ -3,6 +3,7 @@ import * as path from 'path';
 import { GmailMessage } from '../lib/gmail/service';
 import { parserRegistry } from '../lib/parsers';
 import { tldrParser } from '../lib/parsers/tldr';
+import { canonicalizeUrl, normalizeUrl } from '../lib/parsers/canonicalize';
 import { notBoringParser } from '../lib/parsers/notboring';
 import { sixPagesParser } from '../lib/parsers/sixpages';
 import { theBatchParser } from '../lib/parsers/thebatch';
@@ -209,9 +210,6 @@ describe('The Batch Parser', () => {
 });
 
 describe('URL Canonicalization', () => {
-  // Import the canonicalization functions
-  const { canonicalizeUrl, normalizeUrl } = require('../lib/parsers/canonicalize');
-
   it('should remove tracking parameters', () => {
     const url = 'https://example.com/article?utm_source=newsletter&utm_medium=email&id=123';
     const canonical = canonicalizeUrl(url);

@@ -16,7 +16,8 @@
     "eval:e4": "tsx evals/run.ts e4",
     "eval:e5": "tsx evals/run.ts e5",
     "eval:typecheck": "tsc --noEmit -p evals/tsconfig.json",
-    "eval:clean": "node -e \"require('fs').rmSync('evals/out', { recursive: true, force: true })\""
+    "eval:clean": "node -e \"require('fs').rmSync('evals/out', { recursive: true, force: true })\"",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "better-sqlite3": "^12.6.2",
@@ -27,6 +28,7 @@
     "react-markdown": "^10.1.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/postcss": "^4",
     "@types/better-sqlite3": "^7.6.13",
     "@types/jest": "^30.0.0",

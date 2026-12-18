@@ -2,74 +2,54 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { BrandMark } from '@/components/ui/icons';
+
+const navItems = [
+  { href: '/', label: 'Report' },
+  { href: '/articles', label: 'Articles' },
+  { href: '/chat', label: 'Chat' },
+  { href: '/settings', label: 'Settings' },
+];
 
 export default function Navigation() {
   const pathname = usePathname();
 
-  const navItems = [
-    { href: '/', label: 'Summary' },
-    { href: '/articles', label: 'Articles' },
-    { href: '/chat', label: 'Chat' },
-    { href: '/settings', label: 'Settings' },
-  ];
-
   return (
-    <nav
-      className="border-b"
-      style={{
-        backgroundColor: 'var(--color-bg-secondary)',
-        borderColor: 'var(--color-border)'
-      }}
-    >
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between h-16">
-          <Link href="/" className="flex items-center">
-            <span
-              className="font-semibold text-lg tracking-tight"
-              style={{ color: 'var(--color-text-primary)' }}
-            >
-              Newsletter Aggregator
-            </span>
-          </Link>
+    <header className="sticky top-0 z-40 border-b border-border bg-canvas/80 backdrop-blur-md supports-[backdrop-filter]:bg-canvas/70">
+      <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-4 sm:px-6 lg:px-8">
+        <Link
+          href="/"
+          className="-ml-1 flex h-10 items-center gap-2 rounded-lg px-1 text-fg focus-visible:outline-2 focus-visible:outline-accent"
+        >
+          <span className="flex size-7 items-center justify-center rounded-lg bg-accent-solid text-on-accent">
+            <BrandMark className="size-4" />
+          </span>
+          <span className="sr-only text-[15px] font-semibold tracking-tight sm:not-sr-only">Newsletter Digest</span>
+        </Link>
 
-          <div className="flex items-center gap-1">
+        <nav aria-label="Primary">
+          <ul className="flex items-center gap-0.5 sm:gap-1">
             {navItems.map((item) => {
-              const isActive = pathname === item.href;
+              const isActive = item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
               return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  className={`px-3 py-2 text-sm transition-colors rounded-md ${
-                    isActive ? 'font-semibold' : 'font-medium'
-                  }`}
-                  style={{
-                    color: isActive
-                      ? 'var(--color-accent)'
-                      : 'var(--color-text-secondary)',
-                    backgroundColor: isActive
-                      ? 'var(--color-bg-accent-subtle)'
-                      : 'transparent',
-                  }}
-                  onMouseEnter={(e) => {
-                    if (!isActive) {
-                      e.currentTarget.style.backgroundColor = 'var(--color-bg-tertiary)';
-                      e.currentTarget.style.color = 'var(--color-text-primary)';
-                    }
-                  }}
-                  onMouseLeave={(e) => {
-                    if (!isActive) {
-                      e.currentTarget.style.backgroundColor = 'transparent';
-                      e.currentTarget.style.color = 'var(--color-text-secondary)';
-                    }
-                  }}
-                >
-                  {item.label}
-                </Link>
+                <li key={item.href}>
+                  <Link
+                    href={item.href}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`flex h-10 items-center rounded-lg px-2.5 text-sm transition-colors sm:px-3 ${
+                      isActive
+                        ? 'bg-accent-soft font-semibold text-accent'
+                        : 'font-medium text-fg-2 hover:bg-subtle hover:text-fg'
+                    }`}
+                  >
+                    {item.label}
+                  </Link>
+                </li>
               );
             })}
-          </div>
-        </div>
+          </ul>
+        </nav>
       </div>
-    </nav>
+    </header>
   );
 }

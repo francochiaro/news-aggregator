@@ -2,6 +2,8 @@
 
 import { useState, useRef, useEffect } from 'react';
 import MarkdownRenderer from '@/components/MarkdownRenderer';
+import Button from '@/components/ui/Button';
+import { SendIcon, SparkIcon } from '@/components/ui/icons';
 
 interface Message {
   id: number;
@@ -9,19 +11,37 @@ interface Message {
   content: string;
 }
 
+const SUGGESTIONS = [
+  'What are the main topics covered this week?',
+  'Summarize the AI-related news',
+  'What companies were mentioned?',
+];
+
+function TypingIndicator() {
+  return (
+    <div className="flex justify-start" role="status" aria-label="Assistant is typing">
+      <div className="flex items-center gap-1.5 rounded-2xl rounded-bl-md border border-border bg-surface px-4 py-3.5">
+        {['[animation-delay:0ms]', '[animation-delay:150ms]', '[animation-delay:300ms]'].map((delay) => (
+          <span key={delay} className={`size-1.5 rounded-full bg-muted motion-safe:animate-bounce ${delay}`} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function ChatPage() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [truncated, setTruncated] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
-
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  };
+  const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    scrollToBottom();
-  }, [messages]);
+    if (messages.length === 0 && !loading) return;
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    messagesEndRef.current?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'end' });
+  }, [messages, loading]);
 
   const sendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -34,14 +54,12 @@ export default function ChatPage() {
       content: input.trim(),
     };
 
-    // Build conversation history including the new message
     const updatedMessages = [...messages, userMessage];
     setMessages(updatedMessages);
     setInput('');
     setLoading(true);
 
     try {
-      // Send full conversation history to API
       const conversationHistory = updatedMessages.map(({ role, content }) => ({
         role,
         content,
@@ -62,6 +80,7 @@ export default function ChatPage() {
           content: data.response,
         };
         setMessages((prev) => [...prev, assistantMessage]);
+        if (data.conversationTruncated) setTruncated(true);
       } else {
         const errorMessage: Message = {
           id: Date.now() + 1,
@@ -82,220 +101,116 @@ export default function ChatPage() {
     }
   };
 
+  const startNewConversation = () => {
+    setMessages([]);
+    setTruncated(false);
+  };
+
+  const applySuggestion = (suggestion: string) => {
+    setInput(suggestion);
+    inputRef.current?.focus();
+  };
+
   return (
-    <div>
-      {/* Page Header */}
-      <div className="mb-12">
-        <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
-          <div>
-            <h1
-              className="text-4xl font-bold tracking-tight"
-              style={{ color: 'var(--color-text-primary)' }}
-            >
-              Chat
-            </h1>
-            <p
-              className="mt-2 text-base"
-              style={{ color: 'var(--color-text-secondary)' }}
-            >
-              Ask questions about your newsletter articles
-            </p>
-          </div>
-          {messages.length > 0 && (
-            <div className="flex items-center gap-4">
-              <p
-                className="text-sm"
-                style={{ color: 'var(--color-text-muted)' }}
-              >
-                {messages.length} message{messages.length !== 1 ? 's' : ''} in conversation
-              </p>
-              <button
-                onClick={() => setMessages([])}
-                className="px-3 py-1.5 text-sm font-medium rounded-lg transition-colors border"
-                style={{
-                  color: 'var(--color-text-secondary)',
-                  borderColor: 'var(--color-border)',
-                  backgroundColor: 'transparent',
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.backgroundColor = 'var(--color-bg-tertiary)';
-                  e.currentTarget.style.color = 'var(--color-text-primary)';
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.backgroundColor = 'transparent';
-                  e.currentTarget.style.color = 'var(--color-text-secondary)';
-                }}
-              >
-                New conversation
-              </button>
-            </div>
-          )}
+    <div className="mx-auto -mb-16 flex min-h-[calc(100dvh-5rem-1px)] max-w-3xl flex-col sm:min-h-[calc(100dvh-6rem-1px)]">
+      <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="text-3xl font-semibold tracking-tight text-fg sm:text-4xl">Chat</h1>
+          <p className="mt-2 text-sm text-muted">Ask questions about your newsletter articles</p>
         </div>
+        {messages.length > 0 && (
+          <div className="flex items-center gap-3">
+            <p className="text-sm text-muted tabular-nums">
+              {messages.length} message{messages.length !== 1 ? 's' : ''} in conversation
+            </p>
+            <Button size="sm" onClick={startNewConversation}>
+              New conversation
+            </Button>
+          </div>
+        )}
+      </header>
+
+      <div className="flex-1 py-8">
+        {messages.length === 0 ? (
+          <div className="flex flex-col items-center py-6 text-center sm:py-12">
+            <span className="flex size-11 items-center justify-center rounded-2xl bg-accent-soft text-accent">
+              <SparkIcon className="size-5" />
+            </span>
+            <h2 className="mt-4 text-lg font-semibold text-fg">Ask me anything about your articles</h2>
+            <p className="mt-1 text-sm text-muted">Responses are based only on your latest aggregation</p>
+
+            <div className="mt-8 w-full max-w-md text-left">
+              <p className="mb-3 text-xs font-semibold tracking-wide text-muted uppercase">Try asking</p>
+              <ul className="space-y-2">
+                {SUGGESTIONS.map((suggestion) => (
+                  <li key={suggestion}>
+                    <button
+                      type="button"
+                      onClick={() => applySuggestion(suggestion)}
+                      data-testid="chat-suggestion"
+                      className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-2.5 text-left text-sm text-fg-2 transition-colors hover:border-border-strong hover:bg-subtle hover:text-fg"
+                    >
+                      {suggestion}
+                      <SendIcon className="size-4 shrink-0 text-muted" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        ) : (
+          <div role="log" aria-live="polite" aria-label="Conversation" className="space-y-4">
+            {messages.map((message) => (
+              <div key={message.id} className={`flex ${message.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                {message.role === 'assistant' ? (
+                  <div className="max-w-[92%] rounded-2xl rounded-bl-md border border-border bg-surface px-4 py-3 text-[15px] leading-relaxed sm:max-w-[85%]">
+                    <span className="sr-only">Assistant: </span>
+                    <MarkdownRenderer content={message.content} />
+                  </div>
+                ) : (
+                  <div className="max-w-[85%] rounded-2xl rounded-br-md bg-accent-solid px-4 py-3 text-[15px] leading-relaxed text-on-accent">
+                    <span className="sr-only">You: </span>
+                    <div className="whitespace-pre-wrap">{message.content}</div>
+                  </div>
+                )}
+              </div>
+            ))}
+            {loading && <TypingIndicator />}
+          </div>
+        )}
+        <div ref={messagesEndRef} />
       </div>
 
-      <div
-        className="rounded-xl border flex flex-col h-[500px] sm:h-[600px]"
-        style={{
-          backgroundColor: 'var(--color-bg-secondary)',
-          borderColor: 'var(--color-border)',
-        }}
-      >
-        {/* Messages Area */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-4">
-          {messages.length === 0 ? (
-            <div className="text-center py-12">
-              <p
-                className="mb-1"
-                style={{ color: 'var(--color-text-secondary)' }}
-              >
-                Ask me anything about your articles
-              </p>
-              <p
-                className="text-sm mb-8"
-                style={{ color: 'var(--color-text-muted)' }}
-              >
-                Responses are based only on your latest aggregation
-              </p>
-              <div className="space-y-2 text-left max-w-md mx-auto">
-                <p
-                  className="text-xs font-medium mb-3"
-                  style={{ color: 'var(--color-text-muted)' }}
-                >
-                  Try asking:
-                </p>
-                {[
-                  "What are the main topics covered this week?",
-                  "Summarize the AI-related news",
-                  "What companies were mentioned?",
-                ].map((suggestion) => (
-                  <button
-                    key={suggestion}
-                    onClick={() => setInput(suggestion)}
-                    className="block w-full text-left px-4 py-2.5 rounded-lg text-sm transition-colors"
-                    style={{
-                      backgroundColor: 'var(--color-bg-tertiary)',
-                      color: 'var(--color-text-secondary)',
-                    }}
-                    onMouseEnter={(e) => {
-                      e.currentTarget.style.backgroundColor = 'var(--color-border)';
-                      e.currentTarget.style.color = 'var(--color-text-primary)';
-                    }}
-                    onMouseLeave={(e) => {
-                      e.currentTarget.style.backgroundColor = 'var(--color-bg-tertiary)';
-                      e.currentTarget.style.color = 'var(--color-text-secondary)';
-                    }}
-                  >
-                    "{suggestion}"
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : (
-            messages.map((message) => (
-              <div
-                key={message.id}
-                className={`flex ${message.role === 'user' ? 'justify-end' : 'justify-start'}`}
-              >
-                <div
-                  className="max-w-[80%] rounded-2xl px-4 py-3 text-sm leading-relaxed"
-                  style={{
-                    backgroundColor: message.role === 'user'
-                      ? 'var(--color-accent)'
-                      : 'var(--color-bg-tertiary)',
-                    color: message.role === 'user'
-                      ? '#ffffff'
-                      : 'var(--color-text-primary)',
-                  }}
-                >
-                  {message.role === 'assistant' ? (
-                    <MarkdownRenderer content={message.content} />
-                  ) : (
-                    <div className="whitespace-pre-wrap">{message.content}</div>
-                  )}
-                </div>
-              </div>
-            ))
-          )}
-
-          {loading && (
-            <div className="flex justify-start">
-              <div
-                className="rounded-2xl px-4 py-3"
-                style={{ backgroundColor: 'var(--color-bg-tertiary)' }}
-              >
-                <div className="flex items-center gap-1.5">
-                  <div
-                    className="animate-bounce h-1.5 w-1.5 rounded-full"
-                    style={{ backgroundColor: 'var(--color-text-muted)' }}
-                  />
-                  <div
-                    className="animate-bounce h-1.5 w-1.5 rounded-full"
-                    style={{ backgroundColor: 'var(--color-text-muted)', animationDelay: '0.1s' }}
-                  />
-                  <div
-                    className="animate-bounce h-1.5 w-1.5 rounded-full"
-                    style={{ backgroundColor: 'var(--color-text-muted)', animationDelay: '0.2s' }}
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-
-          <div ref={messagesEndRef} />
-        </div>
-
-        {/* Input Area */}
+      <div className="sticky bottom-0 -mx-4 bg-gradient-to-t from-canvas from-70% to-transparent px-4 pt-6 pb-4 sm:-mx-6 sm:px-6">
+        {truncated && (
+          <p className="mb-2 rounded-lg bg-warning-soft px-3 py-2 text-xs text-warning" role="status">
+            Earlier messages were trimmed so the conversation fits the context window.
+          </p>
+        )}
         <form
           onSubmit={sendMessage}
-          className="border-t p-4"
-          style={{ borderColor: 'var(--color-border)' }}
+          className="flex items-center gap-2 rounded-2xl border border-border-strong bg-surface p-1.5 shadow-sm focus-within:border-accent"
         >
-          <div className="flex gap-3">
-            <input
-              type="text"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask a question about your articles..."
-              className="flex-1 px-4 py-3 text-sm rounded-xl border outline-none transition-colors"
-              style={{
-                borderColor: 'var(--color-border)',
-                backgroundColor: 'var(--color-bg-secondary)',
-                color: 'var(--color-text-primary)',
-              }}
-              onFocus={(e) => {
-                e.currentTarget.style.borderColor = 'var(--color-accent)';
-                e.currentTarget.style.boxShadow = '0 0 0 2px var(--color-bg-accent-subtle)';
-              }}
-              onBlur={(e) => {
-                e.currentTarget.style.borderColor = 'var(--color-border)';
-                e.currentTarget.style.boxShadow = 'none';
-              }}
-              disabled={loading}
-            />
-            <button
-              type="submit"
-              disabled={loading || !input.trim()}
-              className="px-5 py-3 text-sm font-medium text-white rounded-xl transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-              style={{ backgroundColor: 'var(--color-accent)' }}
-              onMouseEnter={(e) => {
-                if (!loading && input.trim()) {
-                  e.currentTarget.style.backgroundColor = 'var(--color-accent-hover)';
-                }
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.backgroundColor = 'var(--color-accent)';
-              }}
-            >
-              Send
-            </button>
-          </div>
-          <p
-            className="mt-3 text-xs text-center"
-            style={{ color: 'var(--color-text-muted)' }}
-          >
-            Responses are based only on your newsletter articles
-          </p>
+          <label htmlFor="chat-input" className="sr-only">
+            Message
+          </label>
+          <input
+            id="chat-input"
+            ref={inputRef}
+            type="text"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder="Ask a question about your articles..."
+            autoComplete="off"
+            className="h-11 min-w-0 flex-1 bg-transparent px-3 text-[15px] text-fg placeholder:text-muted focus-visible:outline-none"
+            disabled={loading}
+          />
+          <Button type="submit" variant="primary" disabled={loading || !input.trim()} className="rounded-xl" aria-label="Send">
+            <span className="hidden sm:inline">Send</span>
+            <SendIcon className="size-4" />
+          </Button>
         </form>
+        <p className="mt-2 text-center text-xs text-muted">Responses are based only on your newsletter articles</p>
       </div>
     </div>
   );

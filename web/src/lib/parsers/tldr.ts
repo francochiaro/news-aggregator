@@ -63,7 +63,7 @@ export class TLDRParser implements NewsletterParser {
     const articles: ArticleCandidate[] = [];
 
     // Clean HTML but preserve structure
-    let cleanHtml = html
+    const cleanHtml = html
       .replace(/<!--[\s\S]*?-->/g, '')
       .replace(/<script[\s\S]*?<\/script>/gi, '')
       .replace(/<style[\s\S]*?<\/style>/gi, '');
