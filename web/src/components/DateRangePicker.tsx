@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import Button from '@/components/ui/Button';
 
 interface DateRangePickerProps {
   onGenerate: (startDate: string, endDate: string) => void;
@@ -8,12 +9,19 @@ interface DateRangePickerProps {
   disabled?: boolean;
 }
 
-export default function DateRangePicker({ onGenerate, onCancel, disabled }: DateRangePickerProps) {
-  const today = new Date().toISOString().split('T')[0];
-  const lastWeek = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+const inputClasses =
+  'h-11 w-full rounded-lg border border-border-strong bg-surface px-3 text-sm text-fg tabular-nums transition-colors ' +
+  'hover:border-muted focus-visible:border-accent focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent/30 ' +
+  'disabled:opacity-50 sm:h-10 sm:w-44';
 
-  const [startDate, setStartDate] = useState(lastWeek);
-  const [endDate, setEndDate] = useState(today);
+function isoDateDaysAgo(days: number): string {
+  return new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+}
+
+export default function DateRangePicker({ onGenerate, onCancel, disabled }: DateRangePickerProps) {
+  const [today] = useState(() => isoDateDaysAgo(0));
+  const [startDate, setStartDate] = useState(() => isoDateDaysAgo(7));
+  const [endDate, setEndDate] = useState(() => isoDateDaysAgo(0));
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -21,125 +29,54 @@ export default function DateRangePicker({ onGenerate, onCancel, disabled }: Date
   };
 
   return (
-    <div
-      className="rounded-xl border p-6"
-      style={{
-        backgroundColor: 'var(--color-bg-secondary)',
-        borderColor: 'var(--color-border)',
-      }}
-    >
-      <h3
-        className="text-base font-medium mb-4"
-        style={{ color: 'var(--color-text-primary)' }}
-      >
-        Custom Date Range
-      </h3>
+    <section aria-labelledby="custom-range-title" className="rounded-xl border border-border bg-surface p-4 sm:p-5">
+      <h2 id="custom-range-title" className="text-[15px] font-semibold text-fg">
+        Custom date range
+      </h2>
+      <p className="mt-1 text-sm text-muted">Generate a report for any window of newsletter dates.</p>
 
-      <form onSubmit={handleSubmit} className="flex flex-wrap items-end gap-4">
-        <div>
-          <label
-            htmlFor="startDate"
-            className="block text-sm mb-1.5"
-            style={{ color: 'var(--color-text-muted)' }}
-          >
-            Start Date
-          </label>
-          <input
-            type="date"
-            id="startDate"
-            value={startDate}
-            onChange={(e) => setStartDate(e.target.value)}
-            max={endDate}
-            className="px-3 py-2 text-sm rounded-lg border outline-none transition-colors"
-            style={{
-              borderColor: 'var(--color-border)',
-              backgroundColor: 'var(--color-bg-secondary)',
-              color: 'var(--color-text-primary)',
-            }}
-            onFocus={(e) => {
-              e.currentTarget.style.borderColor = 'var(--color-accent)';
-              e.currentTarget.style.boxShadow = '0 0 0 2px var(--color-bg-accent-subtle)';
-            }}
-            onBlur={(e) => {
-              e.currentTarget.style.borderColor = 'var(--color-border)';
-              e.currentTarget.style.boxShadow = 'none';
-            }}
-            disabled={disabled}
-          />
-        </div>
-
-        <div>
-          <label
-            htmlFor="endDate"
-            className="block text-sm mb-1.5"
-            style={{ color: 'var(--color-text-muted)' }}
-          >
-            End Date
-          </label>
-          <input
-            type="date"
-            id="endDate"
-            value={endDate}
-            onChange={(e) => setEndDate(e.target.value)}
-            min={startDate}
-            max={today}
-            className="px-3 py-2 text-sm rounded-lg border outline-none transition-colors"
-            style={{
-              borderColor: 'var(--color-border)',
-              backgroundColor: 'var(--color-bg-secondary)',
-              color: 'var(--color-text-primary)',
-            }}
-            onFocus={(e) => {
-              e.currentTarget.style.borderColor = 'var(--color-accent)';
-              e.currentTarget.style.boxShadow = '0 0 0 2px var(--color-bg-accent-subtle)';
-            }}
-            onBlur={(e) => {
-              e.currentTarget.style.borderColor = 'var(--color-border)';
-              e.currentTarget.style.boxShadow = 'none';
-            }}
-            disabled={disabled}
-          />
+      <form onSubmit={handleSubmit} className="mt-4 flex flex-col gap-4 sm:flex-row sm:flex-wrap sm:items-end">
+        <div className="grid grid-cols-2 gap-3 sm:flex sm:gap-4">
+          <div>
+            <label htmlFor="startDate" className="mb-1.5 block text-sm font-medium text-fg-2">
+              Start date
+            </label>
+            <input
+              type="date"
+              id="startDate"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              max={endDate}
+              className={inputClasses}
+              disabled={disabled}
+            />
+          </div>
+          <div>
+            <label htmlFor="endDate" className="mb-1.5 block text-sm font-medium text-fg-2">
+              End date
+            </label>
+            <input
+              type="date"
+              id="endDate"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              min={startDate}
+              max={today}
+              className={inputClasses}
+              disabled={disabled}
+            />
+          </div>
         </div>
 
         <div className="flex gap-2">
-          <button
-            type="submit"
-            disabled={disabled}
-            className="px-4 py-2 text-sm font-medium text-white rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            style={{ backgroundColor: 'var(--color-accent)' }}
-            onMouseEnter={(e) => {
-              if (!disabled) {
-                e.currentTarget.style.backgroundColor = 'var(--color-accent-hover)';
-              }
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.backgroundColor = 'var(--color-accent)';
-            }}
-          >
+          <Button type="submit" variant="primary" disabled={disabled}>
             Generate
-          </button>
-          <button
-            type="button"
-            onClick={onCancel}
-            disabled={disabled}
-            className="px-4 py-2 text-sm font-medium rounded-lg transition-colors disabled:opacity-50"
-            style={{
-              color: 'var(--color-text-secondary)',
-              backgroundColor: 'transparent',
-            }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.backgroundColor = 'var(--color-bg-tertiary)';
-              e.currentTarget.style.color = 'var(--color-text-primary)';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.backgroundColor = 'transparent';
-              e.currentTarget.style.color = 'var(--color-text-secondary)';
-            }}
-          >
+          </Button>
+          <Button variant="ghost" onClick={onCancel} disabled={disabled}>
             Cancel
-          </button>
+          </Button>
         </div>
       </form>
-    </div>
+    </section>
   );
 }
