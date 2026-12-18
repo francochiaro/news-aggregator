@@ -14,13 +14,16 @@ const REPEAT_GATE = 1;
 const AXIS_GATE = 4;
 const SAMPLES = 3;
 const MAX_SOURCES = 200;
+// Same bounds the report writer gets for top-story excerpts (lib/ai/report.ts), so the judge sees the writer's evidence.
+const EXCERPT_CHARS_PER_ARTICLE = 1800;
+const EXCERPT_BUDGET = 32_000;
 
 const JUDGE_SYSTEM = `You are an exacting editor grading a weekly news briefing generated from newsletter articles.
 Score each axis from 1 (poor) to 5 (excellent) with a one-line justification:
 - coherence: reads as one well-organised briefing; sections have clear, distinct jobs and flow logically.
 - non_repetition: each fact, story, figure or product appears once; penalise the same item restated across sections.
 - coverage: the week's biggest stories (judge from the SOURCE ARTICLES list) are present; penalise major omissions and filler.
-- groundedness: every claim is supported by the SOURCE ARTICLES titles and digests; penalise invented facts, numbers or causal claims.
+- groundedness: every claim is supported by the SOURCE ARTICLES (titles, digests, key facts and excerpts); penalise invented facts, numbers or causal claims.
 Be strict and consistent: a 5 means you would publish it unchanged. Respond via the structured output.`;
 
 const axisSchema = {
@@ -79,12 +82,42 @@ interface SourceRow {
   title: string;
   summary: string;
   ai_summary: string | null;
+  ai_meta: string | null;
+  content: string | null;
+  scrape_status: string | null;
+}
+
+function keyFacts(aiMeta: string | null): string[] {
+  try {
+    const facts = aiMeta ? JSON.parse(aiMeta)?.keyFacts : null;
+    return Array.isArray(facts) ? facts.filter((f: unknown) => typeof f === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function sourceEvidence(sources: SourceRow[], excerptIds: Set<number>): string {
+  let budget = EXCERPT_BUDGET;
+  return sources
+    .map((s) => {
+      const lines = [`- [${s.id}] ${s.title} — ${(s.ai_summary || s.summary || '').replace(/\s+/g, ' ')}`];
+      const facts = keyFacts(s.ai_meta);
+      if (facts.length) lines.push(`  facts: ${facts.join(' | ')}`);
+      const usable = s.content && (s.scrape_status === 'ok' || s.scrape_status === 'inline');
+      if (usable && excerptIds.has(s.id) && budget > 0) {
+        const excerpt = s.content!.slice(0, Math.min(EXCERPT_CHARS_PER_ARTICLE, budget)).replace(/\s+/g, ' ');
+        budget -= excerpt.length;
+        lines.push(`  excerpt: """${excerpt}"""`);
+      }
+      return lines.join('\n');
+    })
+    .join('\n');
 }
 
 function loadSources(agg: AggregationRow, db: Awaited<ReturnType<typeof openDb>>): SourceRow[] {
   const linked = db
     .prepare(
-      `SELECT a.id, a.title, a.summary, a.ai_summary FROM aggregation_articles aa
+      `SELECT a.id, a.title, a.summary, a.ai_summary, a.ai_meta, a.content, a.scrape_status FROM aggregation_articles aa
        JOIN articles a ON a.id = aa.article_id
        WHERE aa.aggregation_id = ? AND COALESCE(a.is_junk, 0) = 0
        ORDER BY a.id`,
@@ -93,7 +126,7 @@ function loadSources(agg: AggregationRow, db: Awaited<ReturnType<typeof openDb>>
   if (linked.length > 0) return linked;
   return db
     .prepare(
-      `SELECT id, title, summary, ai_summary FROM articles
+      `SELECT id, title, summary, ai_summary, ai_meta, content, scrape_status FROM articles
        WHERE newsletter_date BETWEEN ? AND ? AND COALESCE(is_junk, 0) = 0 ORDER BY id`,
     )
     .all(agg.start_date, agg.end_date) as SourceRow[];
@@ -114,10 +147,10 @@ export async function runE5(label: Label, opts: { aggregationId?: number } = {})
   const shown = sources.slice(0, MAX_SOURCES);
 
   const reportText = sections.map((s) => `## ${s.key}\n${s.text}`).join('\n\n');
-  const sourceText = shown
-    .map((s) => `- [${s.id}] ${s.title} — ${(s.ai_summary || s.summary || '').replace(/\s+/g, ' ').slice(0, 240)}`)
-    .join('\n');
-  const prompt = `REPORT (aggregation ${agg.id}, window ${agg.start_date}..${agg.end_date}, format ${format}):\n\n${reportText}\n\nSOURCE ARTICLES (${shown.length} of ${sources.length}, title — digest or newsletter blurb):\n${sourceText}`;
+  const v2 = parseReportV2(agg.insights);
+  const excerptIds = new Set(v2 ? v2.topStories.flatMap((story) => story.sources.slice(0, 2).map((src) => src.articleId)) : []);
+  const sourceText = sourceEvidence(shown, excerptIds);
+  const prompt = `REPORT (aggregation ${agg.id}, window ${agg.start_date}..${agg.end_date}, format ${format}):\n\n${reportText}\n\nSOURCE ARTICLES (${shown.length} of ${sources.length}, title — digest or newsletter blurb, key facts, and for top-story sources the scraped excerpt the writer saw):\n${sourceText}`;
 
   const samples = await mapPool(Array.from({ length: SAMPLES }, (_, i) => i), SAMPLES, (i) =>
     judge<Rubric>({ system: JUDGE_SYSTEM, schema: JUDGE_SCHEMA, prompt, sample: i }).catch(() => null),
