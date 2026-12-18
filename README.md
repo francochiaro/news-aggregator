@@ -1,16 +1,16 @@
 # Newsletter Aggregator
 
-A local-first web app that aggregates newsletter content from multiple sources into structured, summarized views with GPT-powered insights. Uses SQLite for local storage and OpenAI API for AI features.
+A local-first web app that turns your newsletters into one weekly briefing. It reads the emails from Gmail, scrapes the articles they link to, summarizes each article from its real content and writes a single report with Claude (via the Claude Code CLI). Uses SQLite for local storage and keeps nothing for longer than 24 hours.
 
 ## Features
 
 - **Gmail Integration**: Connects to your Gmail to fetch newsletters automatically
 - **Multi-Newsletter Support**: Parses emails from TL;DR, Not Boring, 6pages, and The Batch
-- **Smart Parsing**: Extracts individual articles with titles, reading times, and descriptions using a modular parser registry
-- **Web Scraping**: Fetches full article content from source URLs
-- **AI Summarization**: Generates consolidated summaries using GPT
-- **Theme Detection**: Identifies common themes and trends across articles
-- **Semantic Deduplication**: Removes similar/duplicate articles using embeddings
+- **Smart Parsing**: Extracts individual articles with titles, reading times, and descriptions using a modular parser registry; footer, referral and sponsor links are filtered out
+- **Web Scraping**: Decodes newsletter tracking links and extracts the article text with Readability; paywalled or blocked pages fall back to the newsletter blurb
+- **Per-article digests**: A short factual summary, key facts, entities, area and importance for every article, written from the scraped text
+- **Weekly report**: One cohesive briefing (brief, ranked top stories with sources, one-line signals per area, what to watch next) where each fact appears once
+- **Deduplication**: The same story linked by several newsletters is merged by decoded URL and title
 - **Chat Interface**: Ask questions about your articles with anti-hallucination safeguards
 - **Feedback System**: Mark articles as relevant/irrelevant to improve future aggregations
 
@@ -50,16 +50,16 @@ A local-first web app that aggregates newsletter content from multiple sources i
 │  ┌────────────────────────────────────────────────────────────────────────┐ │
 │  │                      AGGREGATION PIPELINE                              │ │
 │  │  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐ │ │
-│  │  │  Fetch   │→ │  Parse   │→ │  Scrape  │→ │  Dedup   │→ │Summarize │ │ │
-│  │  │  Emails  │  │ Articles │  │ Content  │  │ Articles │  │ & Themes │ │ │
+│  │  │  Fetch   │→ │  Parse   │→ │  Scrape  │→ │  Dedup   │→ │ Digest & │ │ │
+│  │  │  Emails  │  │ Articles │  │ Content  │  │ Articles │  │  Report  │ │ │
 │  │  └──────────┘  └──────────┘  └──────────┘  └──────────┘  └──────────┘ │ │
 │  └────────────────────────────────────────────────────────────────────────┘ │
 │                                                                              │
 │  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────────────────┐  │
 │  │   Gmail Service │  │   Web Scraper   │  │        AI Services          │  │
-│  │                 │  │                 │  │  - Summarization            │  │
-│  │  - OAuth 2.0    │  │  - URL resolver │  │  - Deduplication            │  │
-│  │  - Fetch emails │  │  - Content      │  │  - Theme detection          │  │
+│  │                 │  │                 │  │  - Article digests          │  │
+│  │  - OAuth 2.0    │  │  - URL resolver │  │  - Report plan + write      │  │
+│  │  - Fetch emails │  │  - Content      │  │  - Repetition check         │  │
 │  │  - Multi-parser │  │    extraction   │  │  - Chat Q&A                 │  │
 │  └────────┬────────┘  └────────┬────────┘  └─────────────┬───────────────┘  │
 │           │                    │                         │                   │
@@ -68,10 +68,10 @@ A local-first web app that aggregates newsletter content from multiple sources i
             ▼                    ▼                         ▼
 ┌─────────────────────┐  ┌─────────────────┐  ┌─────────────────────────────┐
 │                     │  │                 │  │                             │
-│    Gmail API        │  │  Article URLs   │  │       OpenAI API            │
-│    (Google)         │  │  (Web)          │  │                             │
-│                     │  │                 │  │  - GPT (completions)        │
-└─────────────────────┘  └─────────────────┘  │  - Embeddings               │
+│    Gmail API        │  │  Article URLs   │  │   Claude Code CLI           │
+│    (Google)         │  │  (Web)          │  │   (claude -p, isolated)     │
+│                     │  │                 │  │  - claude-sonnet-5          │
+└─────────────────────┘  └─────────────────┘  │  - structured JSON output   │
                                               │                             │
                                               └─────────────────────────────┘
 
@@ -98,7 +98,8 @@ A local-first web app that aggregates newsletter content from multiple sources i
 - **Frontend**: Next.js 16, React, Tailwind CSS
 - **Backend**: Next.js API Routes
 - **Database**: SQLite (better-sqlite3)
-- **AI**: OpenAI GPT API
+- **AI**: Claude Code CLI (`claude -p`), `claude-sonnet-5` by default
+- **Scraping**: `@mozilla/readability` + `linkedom`
 - **Auth**: Google OAuth 2.0 for Gmail access
 
 ## Setup
@@ -106,7 +107,7 @@ A local-first web app that aggregates newsletter content from multiple sources i
 ### Prerequisites
 
 - Node.js 18+
-- OpenAI API key
+- [Claude Code](https://claude.com/claude-code) installed and logged in (`claude` on your PATH); no API key needed
 - Google Cloud project with Gmail API enabled
 
 ### 1. Clone and Install
@@ -122,11 +123,18 @@ npm install
 Create a `.env.local` file in the `web` directory:
 
 ```
-OPENAI_API_KEY=your_openai_api_key
 GOOGLE_CLIENT_ID=your_google_client_id
 GOOGLE_CLIENT_SECRET=your_google_client_secret
 GOOGLE_REDIRECT_URI=http://localhost:3000/api/auth/callback
 ```
+
+Optional:
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `CLAUDE_MODEL` | `claude-sonnet-5` | Model for digests, the report and chat |
+| `DATABASE_PATH` | `web/data/newsletter.db` | SQLite file to use (point it at a copy for experiments) |
+| `RETENTION_HOURS` | `24` | How long articles and reports are kept; `0` disables purging |
 
 ### 3. Google Cloud Setup
 
@@ -155,6 +163,24 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 4. **Chat**: Ask questions about your articles on the Chat page
 5. **Give Feedback**: Use thumbs up/down on articles to improve recommendations
 
+If the Gmail token is missing or expired, a report is still built from the articles already stored for that window; the response's `stats.gmail` says `skipped:<reason>`. With nothing stored, the request returns 401.
+
+## The Weekly Report
+
+Each aggregation stores a version 2 report (`web/src/lib/ai/report-types.ts`) as JSON:
+
+- **brief**: 3-4 sentences on the week's through-line
+- **topStories**: 8-12 ranked stories, each with a headline, summary, why it matters, one area (market, tech, industry, policy) and its source articles across newsletters
+- **signals**: one-line items per area for news that did not make the top stories
+- **watchNext**: 2-3 trends to follow, with the evidence behind them
+- **stats**: articles in, junk filtered, articles scraped, stories, model
+
+It is written in two calls: a plan that clusters same-story articles, ranks them and assigns every article to at most one item, and a writer that turns the plan into text. A deterministic check flags any figure, multi-word name or versioned product that appears in more than one item and triggers a single revision. Older reports (v1) still render.
+
+## Data Retention
+
+Articles and reports are deleted 24 hours after they were ingested or created, when the app opens the database, at the start of every aggregation and hourly. The Gmail token is kept. A report embeds its sources, so it keeps rendering until it expires itself.
+
 ## Project Structure
 
 ```
@@ -171,13 +197,15 @@ web/
 │   │   └── settings/           # Settings page
 │   ├── components/             # React components
 │   ├── lib/
-│   │   ├── ai/                 # OpenAI integration
-│   │   │   ├── client.ts       # API client with rate limiting
-│   │   │   ├── dedup.ts        # Semantic deduplication
-│   │   │   ├── summarize.ts    # Article summarization
-│   │   │   └── themes.ts       # Theme detection
+│   │   ├── ai/                 # Claude integration
+│   │   │   ├── client.ts       # Isolated Claude CLI client (JSON schema output, retries)
+│   │   │   ├── digest.ts       # Per-article digests from scraped content
+│   │   │   ├── report.ts       # Plan + write the v2 report
+│   │   │   ├── repetition.ts   # Cross-item repetition check
+│   │   │   ├── report-types.ts # ReportV2 contract
+│   │   │   └── dedup.ts        # URL + title deduplication
 │   │   ├── aggregation/        # Aggregation pipeline
-│   │   ├── db/                 # SQLite database
+│   │   ├── db/                 # SQLite database, junk backfill, 24h retention
 │   │   ├── gmail/              # Gmail API integration
 │   │   │   ├── auth.ts         # OAuth with encrypted tokens
 │   │   │   ├── parser.ts       # Email ingestion orchestrator
@@ -185,12 +213,13 @@ web/
 │   │   ├── parsers/            # Newsletter-specific parsers
 │   │   │   ├── index.ts        # Parser registry
 │   │   │   ├── types.ts        # Parser interfaces
-│   │   │   ├── canonicalize.ts # URL normalization & dedup
+│   │   │   ├── canonicalize.ts # URL normalization, tracking-link decoding
+│   │   │   ├── junk.ts         # Footer/sponsor/referral link filter
 │   │   │   ├── tldr.ts         # TL;DR parser
 │   │   │   ├── notboring.ts    # Not Boring (Substack) parser
 │   │   │   ├── sixpages.ts     # 6pages parser
 │   │   │   └── thebatch.ts     # The Batch parser (inline)
-│   │   └── scraper/            # Web scraper for articles
+│   │   └── scraper/            # Scraper + Readability extraction
 │   └── __tests__/              # Test suite
 │       ├── parsers.test.ts     # Parser unit tests
 │       ├── e2e-ingestion.test.ts # E2E tests
