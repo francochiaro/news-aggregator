@@ -12,7 +12,7 @@ export interface JunkCandidateInput {
   readingTime?: string | null;
 }
 
-export const JUNK_RULES_VERSION = 1;
+export const JUNK_RULES_VERSION = 2;
 
 const JUNK_TITLES: RegExp[] = [
   /^advertise( with us)?\.?$/i,
@@ -47,6 +47,8 @@ const JUNK_TITLES: RegExp[] = [
   /^see how tldr sponsorship works/i,
   /^what makes tldr unique/i,
   /^become a founding member of tldr/i,
+  /^➤?\s*(3 shifts|6pages)\b.*\bedition\b/i,
+  /\(tldr community\)\s*$/i,
 ];
 
 const CTA_TITLES: RegExp[] = [
@@ -60,12 +62,13 @@ const JUNK_HOSTS: RegExp[] = [
   /^hub\.sparklp\.co$/,
   /^(www\.)?referralhub\.page$/,
   /\.typeform\.com$/,
+  /^community\.tldr\.tech$/,
 ];
 
 const JUNK_URLS: RegExp[] = [
   /^https?:\/\/jobs\.ashbyhq\.com\/tldr/i,
   /^https?:\/\/(www\.)?tldr\.tech\/[^/]+\/(manage|referral|signup|subscribe|unsubscribe)/i,
-  /^https?:\/\/(www\.)?tldr\.tech\/(signup|subscribe|unsubscribe|referral|sponsor)/i,
+  /^https?:\/\/(www\.)?tldr\.tech\/(signup|subscribe|unsubscribe|referral|sponsor|community)/i,
   /^https?:\/\/(www\.)?6pages\.com\/(join|signup|login|account|subscribe)/i,
   /^https?:\/\/(www\.)?linkedin\.com\/(sharearticle|sharing|share)/i,
   /^https?:\/\/(www\.)?(twitter|x)\.com\/(intent|share)/i,
